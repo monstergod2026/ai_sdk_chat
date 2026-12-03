@@ -45,6 +45,7 @@ void Logger::init_logger(const std::string& logger_name, const std::string& logg
 }
 std::shared_ptr<spdlog::logger> Logger::getLogger()
 {
+    
     return _logger;
 }
 } // namespace core_logger

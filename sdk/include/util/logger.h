@@ -26,20 +26,16 @@ private:
     static std::shared_ptr<spdlog::logger> _logger;
     static std::mutex _mutex;
 };
-#define DBG(format, ...)                                                                                         \
-    core_logger::Logger::getLogger()->debug(std::string("[{ : > 10s}:{ : < 4d}] ") + format, __FILE__, __LINE__, \
-                                            ##__VA_ARGS__)
-#define INFO(format, ...)                                                                                       \
-    core_logger::Logger::getLogger()->info(std::string("[{ : > 10s}:{ : < 4d}] ") + format, __FILE__, __LINE__, \
-                                           ##__VA_ARGS__)
-#define WARN(format, ...)                                                                                       \
-    core_logger::Logger::getLogger()->warn(std::string("[{ : > 10s}:{ : < 4d}] ") + format, __FILE__, __LINE__, \
-                                           ##__VA_ARGS__)
-#define ERR(format, ...)                                                                                         \
-    core_logger::Logger::getLogger()->error(std::string("[{ : > 10s}:{ : < 4d}] ") + format, __FILE__, __LINE__, \
-                                            ##__VA_ARGS__)
-#define CRIT(format, ...)                                                                                           \
-    core_logger::Logger::getLogger()->critical(std::string("[{ : > 10s}:{ : < 4d}] ") + format, __FILE__, __LINE__, \
+#define DBG(format, ...) \
+    core_logger::Logger::getLogger()->debug(std::string("[{:>10s}:{:<4d}]") + format, __FILE__, __LINE__, ##__VA_ARGS__)
+#define INFO(format, ...) \
+    core_logger::Logger::getLogger()->info(std::string("[{:>10s}:{:<4d}]") + format, __FILE__, __LINE__, ##__VA_ARGS__)
+#define WARN(format, ...) \
+    core_logger::Logger::getLogger()->warn(std::string("[{:>10s}:{:<4d}]") + format, __FILE__, __LINE__, ##__VA_ARGS__)
+#define ERR(format, ...) \
+    core_logger::Logger::getLogger()->error(std::string("[{:>10s}:{:<4d}]") + format, __FILE__, __LINE__, ##__VA_ARGS__)
+#define CRIT(format, ...)                                                                                    \
+    core_logger::Logger::getLogger()->critical(std::string("[{:>10s}:{:<4d}]") + format, __FILE__, __LINE__, \
                                                ##__VA_ARGS__)
 
 } // namespace core_logger
