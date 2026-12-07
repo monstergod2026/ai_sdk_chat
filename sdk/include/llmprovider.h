@@ -9,7 +9,7 @@ namespace core_llm
 {
 using std::string;
 
-class LLMProvide
+class LLMProvider
 {
 public:
     // 初始化模型​

@@ -1,5 +1,5 @@
 #pragma once
-#define CPPHTTPLIB_OPENSSL_SUPPORT
+// #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include "httplib.h"
 #include "llmprovider.h"
 #include "util/logger.h"
@@ -10,7 +10,7 @@ using namespace Json;
 //说的是deepseek 其实用的商汤模型
 namespace core_deepseek
 {
-class DSProvide : public LLMProvide
+class DSProvide : public LLMProvider
 {
 public:
     // 初始化模型​

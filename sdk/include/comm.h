@@ -8,9 +8,8 @@ using std::string;
 namespace ai_sdk_core
 {
 //消息结构
-class Message
+struct Message
 {
-public:
     string id;        // 消息唯一标识符​
     string role;      // "user" or "assistant"
     string content;   // 消息内容​

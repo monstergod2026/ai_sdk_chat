@@ -3,8 +3,9 @@
 using namespace core_llm;
 namespace core_ollama
 {
-class Ollamaqwen : public LLMProvide
+class Ollamaqwen : public LLMProvider
 {
+public:
     // 初始化模型​
     virtual bool initModel(const std::map<std::string, std::string>& model_config);
     // 检测模型是否有效​
