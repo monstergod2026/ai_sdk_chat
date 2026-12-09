@@ -1,0 +1,393 @@
+#include "../include/data_manager.h"
+#include "../include/util/logger.h"
+#include <sqlite3.h>
+// sqlite3整体使用 简单介绍 两种方式
+//  假设 一条语句 string sql = "INSERT INTO sessions (id, model_name, created_at, updated_at) VALUES (?, ?, ?, ?);";
+// 第一种 使用sqlite_exec 执行sql语句 适合简单的sql语句
+// 使用sqlite3_exec(_db, sql.c_str(), nullptr, nullptr, nullptr); 不过自己要把值补充完整
+//第二种 使用sqlite3_prepare_v2->sqlite3_step->sqlite3_finalize 适合复杂的sql语句 具有可复用性
+// sqlite_stmt* stmt;建立一个stmt对象
+// sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) 预处理sql语句
+// sqlite3_bind_text(stmt, 1, session.id.c_str(), -1, SQLITE_TRANSIENT);绑定参数
+// sqlite3_step(stmt) != SQLITE_DONE) 执行sql语句
+// 如果是多值返回 则需要while (sqlite3_step(stmt) == SQLITE_ROW) 循环获取每一行数据
+// sqlite3_column_text(stmt, 0) 获取第一列数据
+// sqlite3_finalize(stmt) != SQLITE_OK) 释放stmt对象
+
+//所以下面全是模板 只要会sql语法即可
+//顺带说一下c++11的类型转化问题
+// static_cast：编译期可判定的类型转换，不做运行时检查
+//   - 算术类型互转、整型↔枚举
+//   - 类层次向上转型（派生→基）
+//   - void* ↔ 对象指针
+//   - 有转换构造/转换运算符的类
+// int a = 10; double b = static_cast<double>(a);
+
+// dynamic_cast：多态类型的运行时安全转型，失败返回 nullptr（引用则抛 bad_cast）
+//   - 向下转型（基→派生）、交叉转换（多继承兄弟类）
+//   - 要求源类型是多态（有虚函数），且 RTTI 开启
+// if (auto* d = dynamic_cast<Derived*>(basePtr)) { d->foo(); }
+
+// reinterpret_cast：重新解释位模式，不做任何检查或调整
+//   - 指针 ↔ 指针（不同对象类型）、指针 ↔ 整数
+//   - 最危险，只在确实要按另一种类型看内存时用
+// uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+
+// const_cast：只增删 const / volatile 限定，不改变底层类型
+//   - 仅在原对象非 const 时，去 const 后写入才合法
+// char* cstr = const_cast<char*>(std::string("x").c_str());  // 这里就是 UB 了，别照抄
+
+namespace core_data_manager
+{
+DataManager::DataManager(const std::string& db_name)
+    : _db_name(db_name)
+{
+    int rc = sqlite3_open(_db_name.c_str(), &_db);
+    if (rc)
+    {
+        ERR("Can't open database: {}", sqlite3_errmsg(_db));
+        _db = nullptr;
+    }
+    INFO("Opened database successfully: {}", _db_name);
+    if (!initDatabase())
+    {
+        sqlite3_close(_db);
+        _db = nullptr;
+        ERR("Failed to initialize database.");
+    }
+}
+DataManager::~DataManager()
+{
+    if (_db)
+    {
+        sqlite3_close(_db);
+        _db = nullptr;
+        INFO("Closed database successfully: {}", _db_name);
+    }
+}
+// Session相关操作​
+// 插入新会话​
+bool DataManager::insertSession(const Session& session)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::string sql = "INSERT INTO sessions (id, model_name, created_at, updated_at) VALUES (?, ?, ?, ?);";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, session.id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, session.model_name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, static_cast<int64_t>(session.created_at));
+    sqlite3_bind_int64(stmt, 4, static_cast<int64_t>(session.updated_at));
+    if (sqlite3_step(stmt) != SQLITE_DONE)
+    {
+        ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    return true;
+}
+// 获取指定会话​
+std::shared_ptr<Session> DataManager::getSession(const std::string& sessionId) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::string sql = "SELECT id, model_name, created_at, updated_at FROM sessions WHERE id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return nullptr;
+    }
+    sqlite3_bind_text(stmt, 1, sessionId.c_str(), -1, SQLITE_TRANSIENT);
+    std::shared_ptr<Session> session = nullptr;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        session = std::make_shared<Session>(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)));
+        session->id = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+        session->created_at = static_cast<time_t>(sqlite3_column_int64(stmt, 2));
+        session->updated_at = static_cast<time_t>(sqlite3_column_int64(stmt, 3));
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return nullptr;
+    }
+    return session;
+}
+// 更新指定会话的时间戳​
+void DataManager::updateSessionTimestamp(const std::string& sessionId, time_t timestamp)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::string sql = "UPDATE sessions SET updated_at = ? WHERE id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<int64_t>(timestamp));
+    sqlite3_bind_text(stmt, 2, sessionId.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) != SQLITE_DONE)
+    {
+        ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
+        sqlite3_finalize(stmt);
+        return;
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return;
+    }
+}
+// 删除指定会话，注意：会话删除后，该会话下管理的历史消息也要同步删除​
+bool DataManager::deleteSession(const std::string& sessionId)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    // 删除会话前，先删除该会话下的所有消息​
+    if (!deleteMessagesBySessionId(sessionId))
+    {
+        ERR("Failed to delete messages for session: {}", sessionId);
+        return false;
+    }
+    std::string sql = "DELETE FROM sessions WHERE id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, sessionId.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) != SQLITE_DONE)
+    {
+        ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    return true;
+}
+// 获取所有会话id​
+std::vector<std::string> DataManager::getAllSessionIds() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<std::string> sessionIds;
+    std::string sql = "SELECT id FROM sessions;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return sessionIds;
+    }
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        sessionIds.push_back(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0))); //使用reinterpret_cast
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return sessionIds;
+    }
+    return sessionIds;
+}
+// 获取所有会话信息​
+std::vector<std::shared_ptr<Session>> DataManager::getAllSessions() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<std::shared_ptr<Session>> sessions;
+    std::string sql = "SELECT id, model_name, created_at, updated_at FROM sessions;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return sessions;
+    }
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        auto session = std::make_shared<Session>(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)),
+                                                 reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)),
+                                                 sqlite3_column_int(stmt, 2), sqlite3_column_int(stmt, 3));
+        sessions.push_back(session);
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return sessions;
+    }
+    return sessions;
+}
+// 删除所有会话​
+bool DataManager::clearAllSessions()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    // 删除所有会话前，先删除所有消息​
+    std::string deleteMessagesSql = "DELETE FROM messages;";
+    if (!executeSQL(deleteMessagesSql))
+    {
+        ERR("Failed to delete all messages.");
+        return false;
+    }
+    std::string deleteSessionsSql = "DELETE FROM sessions;";
+    if (!executeSQL(deleteSessionsSql))
+    {
+        ERR("Failed to delete all sessions.");
+        return false;
+    }
+    return true;
+}
+// 获取所有会话个数​
+size_t DataManager::getSessionCount() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::string sql = "SELECT COUNT(*) FROM sessions;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return 0;
+    }
+    size_t count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        count = static_cast<size_t>(sqlite3_column_int64(stmt, 0));
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return 0;
+    }
+    return count;
+}
+// Message相关操作​
+bool DataManager::insertMessage(const std::string& sessionId, const Message& message)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::string sql = "INSERT INTO messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?);";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, message.id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, sessionId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, message.role.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, message.content.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 5, static_cast<int64_t>(message.timestamp));
+    if (sqlite3_step(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    return true;
+}
+// 获取指定会话的历史消息​
+std::vector<Message> DataManager::getMessagesBySessionId(const std::string& sessionId) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::string sql = "SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC;";
+    std::vector<Message> messages;
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return messages;
+    }
+    sqlite3_bind_text(stmt, 1, sessionId.c_str(), -1, SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        Message message;
+        message.id = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+        message.role = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+        message.content = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+        message.timestamp = sqlite3_column_int64(stmt, 4);
+        messages.push_back(message);
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return messages;
+    }
+    return messages;
+}
+// 删除指定会话的历史消息​
+bool DataManager::deleteMessagesBySessionId(const std::string& sessionId)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::string sql = "DELETE FROM messages WHERE session_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, sessionId.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
+        return false;
+    }
+    return true;
+}
+
+// 初始化数据库（创建表）​
+bool DataManager::initDatabase()
+{
+    // sessions表 ID 模型名字 创建时间 更新时间​
+    const std::string createSessionTable = "CREATE TABLE IF NOT EXISTS sessions ("
+                                           "id TEXT PRIMARY KEY, "
+                                           "model_name TEXT NOT NULL, "
+                                           "created_at INTEGER NOT NULL,"
+                                           "updated_at INTEGER NOT NULL);";
+
+    if (!executeSQL(createSessionTable))
+    {
+        ERR("Failed to create sessions table.");
+        return false;
+    }
+
+    // messages表 ID 会话ID 角色 内容 时间戳​  外键sessions_ID
+    const std::string createMessageTable = "CREATE TABLE IF NOT EXISTS messages ("
+                                           "id TEXT PRIMARY KEY, "
+                                           "session_id "
+                                           "TEXT NOT NULL, "
+                                           "role TEXT NOT NULL, "
+                                           "content TEXT NOT NULL, "
+                                           "timestamp INTEGER NOT NULL, "
+                                           "FOREIGN KEY(session_id) REFERENCES sessions(id));";
+    if (!executeSQL(createMessageTable))
+    {
+        ERR("Failed to create messages table.");
+        return false;
+    }
+    INFO("Database initialized successfully.");
+    return true;
+}
+// 执行SQL语句的工具函数​
+bool DataManager::executeSQL(const std::string& sql)
+{
+    return sqlite3_exec(_db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+}
+} // namespace core_data_manager

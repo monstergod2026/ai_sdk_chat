@@ -1,5 +1,6 @@
 #include "./util/logger.h"
 #include "llmprovider.h"
+#pragma once
 using namespace core_llm;
 namespace core_ollama
 {

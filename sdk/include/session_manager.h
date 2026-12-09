@@ -6,6 +6,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#pragma once
 namespace core_session_manager
 {
 using ai_sdk_core::Message;
