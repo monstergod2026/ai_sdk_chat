@@ -122,7 +122,7 @@ std::shared_ptr<Session> DataManager::getSession(const std::string& sessionId) c
     return session;
 }
 // 更新指定会话的时间戳​
-void DataManager::updateSessionTimestamp(const std::string& sessionId, time_t timestamp)
+bool DataManager::updateSessionTimestamp(const std::string& sessionId, time_t timestamp)
 {
     std::lock_guard<std::mutex> lock(_mutex);
     std::string sql = "UPDATE sessions SET updated_at = ? WHERE id = ?;";
@@ -130,7 +130,7 @@ void DataManager::updateSessionTimestamp(const std::string& sessionId, time_t ti
     if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
     {
         ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
-        return;
+        return false;
     }
     sqlite3_bind_int64(stmt, 1, static_cast<int64_t>(timestamp));
     sqlite3_bind_text(stmt, 2, sessionId.c_str(), -1, SQLITE_TRANSIENT);
@@ -138,24 +138,20 @@ void DataManager::updateSessionTimestamp(const std::string& sessionId, time_t ti
     {
         ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
         sqlite3_finalize(stmt);
-        return;
+        return false;
     }
     if (sqlite3_finalize(stmt) != SQLITE_OK)
     {
         ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
-        return;
+        return false;
     }
+    return true;
 }
 // 删除指定会话，注意：会话删除后，该会话下管理的历史消息也要同步删除​
 bool DataManager::deleteSession(const std::string& sessionId)
 {
     std::lock_guard<std::mutex> lock(_mutex);
-    // 删除会话前，先删除该会话下的所有消息​
-    if (!deleteMessagesBySessionId(sessionId))
-    {
-        ERR("Failed to delete messages for session: {}", sessionId);
-        return false;
-    }
+    //级联删除会话时，messages表中与该会话相关的消息也会被删除
     std::string sql = "DELETE FROM sessions WHERE id = ?;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
@@ -230,13 +226,7 @@ std::vector<std::shared_ptr<Session>> DataManager::getAllSessions() const
 bool DataManager::clearAllSessions()
 {
     std::lock_guard<std::mutex> lock(_mutex);
-    // 删除所有会话前，先删除所有消息​
-    std::string deleteMessagesSql = "DELETE FROM messages;";
-    if (!executeSQL(deleteMessagesSql))
-    {
-        ERR("Failed to delete all messages.");
-        return false;
-    }
+    //级联删除会话时，messages表中与该会话相关的消息也会被删除
     std::string deleteSessionsSql = "DELETE FROM sessions;";
     if (!executeSQL(deleteSessionsSql))
     {
@@ -369,14 +359,15 @@ bool DataManager::initDatabase()
     }
 
     // messages表 ID 会话ID 角色 内容 时间戳​  外键sessions_ID
-    const std::string createMessageTable = "CREATE TABLE IF NOT EXISTS messages ("
-                                           "id TEXT PRIMARY KEY, "
-                                           "session_id "
-                                           "TEXT NOT NULL, "
-                                           "role TEXT NOT NULL, "
-                                           "content TEXT NOT NULL, "
-                                           "timestamp INTEGER NOT NULL, "
-                                           "FOREIGN KEY(session_id) REFERENCES sessions(id));";
+    const std::string createMessageTable =
+        "CREATE TABLE IF NOT EXISTS messages ("
+        "id TEXT PRIMARY KEY, "
+        "session_id "
+        "TEXT NOT NULL, "
+        "role TEXT NOT NULL, "
+        "content TEXT NOT NULL, "
+        "timestamp INTEGER NOT NULL, "
+        "FOREIGN KEY(session_id) REFERENCES sessions(id)) ON DELETE CASCADE; "; //加上级联删除
     if (!executeSQL(createMessageTable))
     {
         ERR("Failed to create messages table.");

@@ -20,7 +20,7 @@ public:
     // 获取指定会话​
     std::shared_ptr<Session> getSession(const std::string& sessionId) const;
     // 更新指定会话的时间戳​
-    void updateSessionTimestamp(const std::string& sessionId, time_t timestamp);
+    bool updateSessionTimestamp(const std::string& sessionId, time_t timestamp);
     // 删除指定会话，注意：会话删除后，该会话下管理的历史消息也要同步删除​
     bool deleteSession(const std::string& sessionId);
     // 获取所有会话id​

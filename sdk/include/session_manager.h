@@ -1,5 +1,6 @@
 #include "../include/util/logger.h"
 #include "comm.h"
+#include "data_manager.h"
 #include <atomic>
 #include <iomanip>
 #include <memory>
@@ -11,10 +12,13 @@ namespace core_session_manager
 {
 using ai_sdk_core::Message;
 using ai_sdk_core::Session;
+using namespace core_data_manager;
 using namespace core_logger;
 class SessionManager
 {
 public:
+    //初始化
+    SessionManager();
     // 创建新会话. model_name : 模型名称 返回会话id​
     std::string createSession(const std::string& model_name);
     // 获取具体会话，通过会话id获取. session_id : 会话id 返回会话指针​
@@ -47,5 +51,6 @@ private:
     mutable std::mutex _mutex; // 在const成员函数中，可能会修改所的状态，因此需要
     mutable std::atomic<int64_t> _message_counter; // 记录所有会话中消息总数​
     static std::atomic<int64_t> _session_counter;  // 记录会话总数​
+    DataManager _data_manager;                     // 数据管理器，用于操作数据库​
 };
 } // namespace core_session_manager
