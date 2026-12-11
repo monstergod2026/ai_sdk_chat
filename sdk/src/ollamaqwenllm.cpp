@@ -8,7 +8,7 @@
 namespace core_ollama
 {
 // 初始化模型​
-bool Ollamaqwen::initModel(const std::map<std::string, std::string>& model_config)
+bool QwenProvide::initModel(const std::map<std::string, std::string>& model_config)
 {
     auto it = model_config.find("end_point");
     if (it == model_config.end())
@@ -21,22 +21,22 @@ bool Ollamaqwen::initModel(const std::map<std::string, std::string>& model_confi
     return true;
 }
 // 检测模型是否有效​
-bool Ollamaqwen::isAvailable()
+bool QwenProvide::isAvailable()
 {
     return _isAvailable;
 }
 // 获取模型名称​
-std::string Ollamaqwen::getModelName() const
+std::string QwenProvide::getModelName() const
 {
     return "qwen3.5:2b-q4_K_M";
 }
 // 获取模型描述信息​
-std::string Ollamaqwen::getModelDesc() const
+std::string QwenProvide::getModelDesc() const
 {
     return "本地部署的模型";
 }
 // 发送消息给模型​
-std::string Ollamaqwen::sendMessage(const std::vector<Message>& messages,
+std::string QwenProvide::sendMessage(const std::vector<Message>& messages,
                                     const std::map<std::string, std::string>& request_param)
 {
     //判断模型是否运行
@@ -103,7 +103,7 @@ std::string Ollamaqwen::sendMessage(const std::vector<Message>& messages,
     return mes;
 }
 // 发送消息给模型 - 流式响应​
-std::string Ollamaqwen::sendMessageStream(const std::vector<Message>& messages,
+std::string QwenProvide::sendMessageStream(const std::vector<Message>& messages,
                                           const std::map<std::string, std::string>& request_param,
                                           std::function<void(const std::string&, bool)> callback)
 {
@@ -178,7 +178,7 @@ std::string Ollamaqwen::sendMessageStream(const std::vector<Message>& messages,
         }
         //读取文件
         buffer.append(data, len);
-        INFO("DeepSeekProvider sendMessageStream buffer: {}", buffer);
+        INFO("QwenProvide sendMessageStream buffer: {}", buffer);
 
         //处理流式输入块
         size_t pos = 0;
@@ -227,7 +227,7 @@ std::string Ollamaqwen::sendMessageStream(const std::vector<Message>& messages,
             }
             else
             {
-                WARN("DeepSeekProvider sendMessageStream parse modelDataJson error: {}", errors);
+                WARN("QwenProvide sendMessageStream parse modelDataJson error: {}", errors);
             }
         };
         return true;

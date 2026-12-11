@@ -4,7 +4,7 @@
 using namespace core_llm;
 namespace core_ollama
 {
-class Ollamaqwen : public LLMProvider
+class QwenProvide : public LLMProvider
 {
 public:
     // 初始化模型​

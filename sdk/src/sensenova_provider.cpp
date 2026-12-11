@@ -1,4 +1,4 @@
-#include "../include/deepseekllm.h"
+#include "../include/sensenova_provider.h"
 #include <cstddef>
 #include <cstdint>
 #include <jsoncpp/json/forwards.h>
@@ -10,7 +10,7 @@
 namespace core_deepseek
 {
 // 初始化模型​
-bool DSProvide::initModel(const std::map<std::string, std::string>& model_config)
+bool SenseNovaProvider::initModel(const std::map<std::string, std::string>& model_config)
 {
     auto api_key = model_config.find("api_key");
     if (api_key == model_config.end())
@@ -33,26 +33,26 @@ bool DSProvide::initModel(const std::map<std::string, std::string>& model_config
     return true;
 }
 // 检测模型是否有效​
-bool DSProvide::isAvailable()
+bool SenseNovaProvider::isAvailable()
 {
     return _isAvailable;
 } // 获取模型名称​
-string DSProvide::getModelName() const
+string SenseNovaProvider::getModelName() const
 {
     return "deepseek_chat";
 }
 // 获取模型描述信息​
-string DSProvide::getModelDesc() const
+string SenseNovaProvider::getModelDesc() const
 {
     return "你好,我是deepseek"; //?感觉需要用户自己填
 }
 // 发送消息给模型​
-string DSProvide::sendMessage(const std::vector<Message>& messages,
+string SenseNovaProvider::sendMessage(const std::vector<Message>& messages,
                               const std::map<std::string, std::string>& request_param) //忘记了具体参数
 {
     if (!isAvailable())
     {
-        ERR("DeepSeekProvider sendMessage model not available");
+        ERR("SenseNovaProvider sendMessage model not available");
         return "";
     }
     //参数设置
@@ -131,13 +131,13 @@ string DSProvide::sendMessage(const std::vector<Message>& messages,
     return tmp;
 }
 // 发送消息给模型 - 流式响应​
-string DSProvide::sendMessageStream(const std::vector<Message>& messages,
+string SenseNovaProvider::sendMessageStream(const std::vector<Message>& messages,
                                     const std::map<std::string, std::string>& request_param,
                                     std::function<void(const std::string&, bool)> callback)
 {
     if (!isAvailable())
     {
-        ERR("DeepSeekProvider sendMessage model not available");
+        ERR("SenseNovaProvider sendMessage model not available");
         return "";
     }
     //参数设置
@@ -223,7 +223,7 @@ string DSProvide::sendMessageStream(const std::vector<Message>& messages,
 
         //将数据添加到buffer
         buffer.append(data, len);
-        INFO("DeepSeekProvider sendMessageStream buffer: {}", buffer);
+        INFO("SenseNovaProvider sendMessageStream buffer: {}", buffer);
 
         //处理流式输入块
         size_t pos = 0;
@@ -273,7 +273,7 @@ string DSProvide::sendMessageStream(const std::vector<Message>& messages,
                 }
                 else
                 {
-                    WARN("DeepSeekProvider sendMessageStream parse modelDataJson error: {}", errors);
+                    WARN("SenseNovaProvider sendMessageStream parse modelDataJson error: {}", errors);
                 }
             }
         };

@@ -43,6 +43,13 @@ struct Config
 struct ApiConfig : public Config
 {
     std::string api_key; // 接入模型时认证信息​
+    std::string end_point; // 模型服务地址
+};
+// Ollama 配置结构
+struct OllamaConfig : public Config
+{
+    std::string end_point; // Ollama 服务地址
+    std::string model_desc; // 模型描述
 };
 // LLM模型信息​
 struct ModelInfo
