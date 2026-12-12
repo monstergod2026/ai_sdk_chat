@@ -35,10 +35,13 @@ public:
     // 发送消息 - 全量返回
     std::string sendMessage(const std::string sessionId, const std::string& message);
     // 发送消息 - 流式响应
-    void sendMessageStream(const std::string sessionId, const std::string& message,
+    // 只有模型完整返回并保存成功才返回 true。
+    bool sendMessageStream(const std::string sessionId, const std::string& message,
                            std::function<void(const std::string&, bool)> callback);
 
 private:
+    std::string sendTurn(const std::string& sessionId, const std::string& message,
+                         const std::function<void(const std::string&, bool)>& callback);
     // 注册所有模型
     void registerAllProvider(const std::vector<std::shared_ptr<ai_sdk_core::Config>>& configs);
     // 初始化所有模型提供者

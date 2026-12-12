@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>熊窝 Chat</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="bear" viewBox="0 0 64 60">
+        <g stroke="#34291f" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+            <path fill="#e6b282" d="M11 23C-4 10 16-3 22 12Q32 8 42 12C50-3 68 12 53 23Q60 34 56 44C50 59 14 59 8 44Q4 34 11 23Z"/>
+            <ellipse cx="32" cy="39" rx="12" ry="10" fill="#fff1d7" stroke="none"/>
+            <path d="M21 29v2m22-2v2M29 36q3-2 6 0l-3 2zM32 38v3m-5 0q3 3 5 0 2 3 5 0" fill="#34291f" stroke-width="2.6"/>
+            <path d="M14 36h3m30 0h3" stroke="#dc805e"/>
+        </g>
+    </symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 1 1 10 3.5 8 8 0 0 0 20.5 14Z"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+<aside aria-label="会话列表">
+    <div class="brand"><svg><use href="#bear"/></svg>熊窝 <span>Chat</span></div>
+    <button id="new-chat"><svg><use href="#plus"/></svg>新建对话</button>
+    <label class="search"><svg><use href="#search"/></svg><input id="filter" type="search" aria-label="搜索对话" placeholder="搜索对话"></label>
+    <h2>历史对话</h2>
+    <div id="sessions"></div>
+    <button id="theme"><svg><use href="#moon"/></svg><span>深色模式</span></button>
+</aside>
+<button id="shade" aria-label="关闭侧栏"></button>
+<main>
+    <header class="bar">
+        <button id="sidebar" title="切换侧栏" aria-label="切换侧栏"><svg><use href="#menu"/></svg></button>
+        <strong id="title">新对话</strong>
+        <span id="chat-model"></span>
+    </header>
+    <section id="chat" class="welcome">
+        <div id="empty-chat">
+            <div class="mascot"><svg><use href="#bear"/></svg></div>
+            <h1>今天想聊点什么？</h1>
+        </div>
+        <div id="messages" aria-label="聊天消息"></div>
+        <form id="composer">
+            <textarea id="message" aria-label="输入消息" rows="1" maxlength="2000" placeholder="输入消息，开始对话…"></textarea>
+            <footer>
+                <label id="picker"><select id="models" aria-label="选择模型"></select><svg><use href="#down"/></svg></label>
+                <span id="model-caption"></span>
+                <small id="message-count">0 / 2000</small>
+                <button id="send" aria-label="发送" title="发送 (Enter)" disabled><svg><use href="#arrow"/></svg></button>
+            </footer>
+        </form>
+        <div class="prompt-row">
+            <button data-prompt="请帮我解释这段代码，重点说明执行流程和容易出错的地方。"><b>&lt;/&gt;</b>解释代码</button>
+            <button data-prompt="请帮我润色下面这段文字，保留原意，让表达更自然。"><b>✎</b>润色文字</button>
+            <button data-prompt="请把下面的内容整理成简明的要点。"><b>☷</b>总结要点</button>
+        </div>
+        <p id="status" role="status"></p>
+    </section>
+</main>
+</body>
+</html>

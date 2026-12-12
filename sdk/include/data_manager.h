@@ -33,6 +33,7 @@ public:
     size_t getSessionCount() const;
     // Message相关操作​
     bool insertMessage(const std::string& sessionId, const Message& message);
+    bool insertTurn(const std::string& id, const Message& user, const Message& assistant);
     // 获取指定会话的历史消息​
     std::vector<Message> getMessagesBySessionId(const std::string& sessionId) const;
     // 删除指定会话的历史消息​
@@ -41,6 +42,8 @@ public:
 private:
     // 初始化数据库（创建表）​
     bool initDatabase();
+    bool insertMessageUnlocked(const std::string& id, const Message& message);
+    bool updateTimestampUnlocked(const std::string& id, time_t timestamp);
     // 执行SQL语句的工具函数​
     bool executeSQL(const std::string& sql);
 

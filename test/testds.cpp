@@ -13,7 +13,7 @@
 //     Logger::init_logger("chat", "chat.txt", spdlog::level::debug);
 //     core_deepseek::SenseNovaProvider ds;
 //     std::map<std::string, std::string> model_config;
-//     const char* api_key = std::getenv("DEEPSEEK_API_KEY");
+//     const char* api_key = std::getenv("SENSENOVA_API_KEY");
 //     model_config["temperature"] = "0.8";
 //     model_config["api_key"] = api_key;
 //     model_config["end_point"] = "https://token.sensenova.cn";
@@ -30,7 +30,7 @@
 //     Logger::init_logger("chat", "chat.txt", spdlog::level::debug);
 //     core_deepseek::SenseNovaProvider ds;
 //     std::map<std::string, std::string> model_config;
-//     const char* api_key = std::getenv("DEEPSEEK_API_KEY");
+//     const char* api_key = std::getenv("SENSENOVA_API_KEY");
 //     model_config["temperature"] = "0.8";
 //     model_config["api_key"] = api_key;
 //     model_config["end_point"] = "https://token.sensenova.cn";
@@ -56,7 +56,7 @@ TEST(ChatTest, QwenProvide)
     Logger::init_logger("chat", "chat.txt", spdlog::level::debug);
     core_ollama::QwenProvide qwen;
     std::map<std::string, std::string> model_config;
-    // const char* api_key = std::getenv("DEEPSEEK_API_KEY");
+    // const char* api_key = std::getenv("SENSENOVA_API_KEY");
     model_config["temperature"] = "0.8";
     // model_config["api_key"] = api_key;
     model_config["end_point"] = "http://127.0.0.1:11435";
@@ -65,6 +65,7 @@ TEST(ChatTest, QwenProvide)
     msg.role = "user";
     msg.content = "你叫什么名字";
     string res = qwen.sendMessage({msg}, model_config);
+    ASSERT_FALSE(res.empty());
     std::cout << res << std::endl;
 }
 TEST(ChatTestStream, QwenProvide)
@@ -72,7 +73,7 @@ TEST(ChatTestStream, QwenProvide)
     Logger::init_logger("chat", "chat.txt", spdlog::level::debug);
     core_ollama::QwenProvide qwen;
     std::map<std::string, std::string> model_config;
-    // const char* api_key = std::getenv("DEEPSEEK_API_KEY");
+    // const char* api_key = std::getenv("SENSENOVA_API_KEY");
     model_config["temperature"] = "0.8";
     // model_config["api_key"] = api_key;
     model_config["end_point"] = "http://127.0.0.1:11435";
@@ -98,15 +99,18 @@ TEST(ChatSDKTest, sendMessage)
     Logger::init_logger("chat", "chat.txt", spdlog::level::debug);
     auto sdk = std::make_shared<core_chat_sdk::ChatSDK>();
 
-    auto deepseekConfig = std::make_shared<ai_sdk_core::ApiConfig>();
-    if (const char* apiKey = std::getenv("DEEPSEEK_API_KEY"))
+    auto senseNovaConfig = std::make_shared<ai_sdk_core::ApiConfig>();
+    const char* apiKey = std::getenv("SENSENOVA_API_KEY");
+    if (!apiKey || !*apiKey)
+        apiKey = std::getenv("DEEPSEEK_API_KEY");
+    if (apiKey && *apiKey)
     {
-        deepseekConfig->api_key = apiKey;
+        senseNovaConfig->api_key = apiKey;
     }
-    deepseekConfig->model_name = "deepseek_chat";
-    deepseekConfig->end_point = "https://token.sensenova.cn";
-    deepseekConfig->max_tokens = 2048;
-    deepseekConfig->temperature = 0.7;
+    senseNovaConfig->model_name = ai_sdk_core::senseNovaModel;
+    senseNovaConfig->end_point = "https://token.sensenova.cn";
+    senseNovaConfig->max_tokens = 2048;
+    senseNovaConfig->temperature = 0.7;
 
     auto ollamaConfig = std::make_shared<ai_sdk_core::OllamaConfig>();
     ollamaConfig->model_name = "qwen3.5:2b-q4_K_M";
@@ -115,7 +119,9 @@ TEST(ChatSDKTest, sendMessage)
     ollamaConfig->max_tokens = 2048;
     ollamaConfig->temperature = 0.7;
 
-    std::vector<std::shared_ptr<ai_sdk_core::Config>> modelConfigs{deepseekConfig, ollamaConfig};
+    std::vector<std::shared_ptr<ai_sdk_core::Config>> modelConfigs{ollamaConfig};
+    if (!senseNovaConfig->api_key.empty())
+        modelConfigs.push_back(senseNovaConfig);
     ASSERT_TRUE(sdk->initModels(modelConfigs));
     std::string sessionId = sdk->createSession(ollamaConfig->model_name);
     ASSERT_FALSE(sessionId.empty());
@@ -139,6 +145,65 @@ TEST(ChatSDKTest, sendMessage)
     {
         INFO("{}: {}", entry.role, entry.content);
     }
+}
+
+// 离线回归测试只使用内存数据库，不会改动真实聊天记录。
+TEST(Offline, SessionHistory)
+{
+    core_session_manager::SessionManager manager(":memory:");
+    auto id = manager.createSession("qwen");
+    ASSERT_FALSE(id.empty());
+    ASSERT_FALSE(manager.createSession("qwen").empty());
+    EXPECT_EQ(manager.getSessionList().size(), 2u);
+    Message user{"", "user", "你好", 123};
+    Message reply{"", "assistant", "你好！", 123};
+    ASSERT_TRUE(manager.saveTurn(id, user, reply));
+    auto snapshot = manager.getSession(id);
+    ASSERT_EQ(snapshot->messages.size(), 2u);
+    EXPECT_EQ(snapshot->messages[0].timestamp, 123);
+    ASSERT_TRUE(manager.addMessage(id, user));
+    EXPECT_EQ(snapshot->messages.size(), 2u);
+    EXPECT_EQ(manager.getSessionHistory(id).size(), 3u);
+    EXPECT_TRUE(manager.deleteSession(id));
+    EXPECT_EQ(manager.getSessionCount(), 1u);
+}
+
+TEST(Offline, TransactionAndCascade)
+{
+    core_data_manager::DataManager db(":memory:");
+    ASSERT_TRUE(db.insertSession({"s", "qwen"}));
+    Message user{"a", "user", "问题", 123};
+    Message reply{"a", "assistant", "回答", 123};
+    // 故意让第二条消息的主键冲突，第一条也应该回滚。
+    EXPECT_FALSE(db.insertTurn("s", user, reply));
+    EXPECT_TRUE(db.getMessagesBySessionId("s").empty());
+    reply.id = "b";
+    ASSERT_TRUE(db.insertTurn("s", user, reply));
+    auto history = db.getMessagesBySessionId("s");
+    ASSERT_EQ(history.size(), 2u);
+    EXPECT_EQ(history.front().role, "user");
+    EXPECT_EQ(db.getSession("s")->updated_at, 123);
+    ASSERT_TRUE(db.deleteSession("s"));
+    EXPECT_TRUE(db.getMessagesBySessionId("s").empty());
+    EXPECT_FALSE(db.getSession("s"));
+}
+
+TEST(Offline, SenseNovaName)
+{
+    core_sensenova::SenseNovaProvider provider;
+    EXPECT_EQ(provider.getModelName(), "sensenova-6.8-flash");
+    EXPECT_EQ(ai_sdk_core::canonicalModel("deepseek_chat"), provider.getModelName());
+    EXPECT_EQ(ai_sdk_core::canonicalModel("qwen"), "qwen");
+}
+
+TEST(Offline, ProviderRegistration)
+{
+    core_llm_manager::LLMManager manager;
+    ASSERT_TRUE(manager.registerProvider("qwen", std::make_unique<core_ollama::QwenProvide>()));
+    EXPECT_FALSE(manager.initModel("qwen", {}));
+    ASSERT_TRUE(manager.initModel("qwen", {{"end_point", "http://127.0.0.1:11435"}}));
+    EXPECT_FALSE(manager.registerProvider("qwen", std::make_unique<core_ollama::QwenProvide>()));
+    EXPECT_EQ(manager.getAvailableModel().size(), 1u);
 }
 
 int main(int argc, char* argv[])

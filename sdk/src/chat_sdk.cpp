@@ -14,19 +14,25 @@ bool ChatSDK::initModels(const std::vector<std::shared_ptr<Config>>& configs)
 {
     registerAllProvider(configs);
     initProviders(configs);
-    _initialized = true;
-    return true;
+    // 允许部分模型不可用，但至少要有一个配置成功。
+    _initialized = !_configs.empty();
+    return _initialized;
 }
 
 // 创建会话
-std::string ChatSDK::createSession(const std::string& modelName)
+std::string ChatSDK::createSession(const std::string& name)
 {
+    const auto modelName = ai_sdk_core::canonicalModel(name);
     if (!_initialized)
     {
         ERR("ChatSDK is not initialized!!!");
         return "";
     }
+    if (!_llmManager.isModelAvailable(modelName))
+        return "";
     std::string sessionId = _sessionManager.createSession(modelName);
+    if (sessionId.empty())
+        return "";
     INFO("create session {} success with model {}!!!", sessionId, modelName);
     return sessionId;
 }
@@ -46,6 +52,12 @@ std::vector<std::string> ChatSDK::getSessionList()
 // 删除会话
 bool ChatSDK::deleteSession(const std::string& sessionId)
 {
+    auto session = getSession(sessionId);
+    if (!session)
+        return false;
+    std::unique_lock<std::mutex> lock(*session->turnMutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return false;
     bool result = _sessionManager.deleteSession(sessionId);
     if (result)
     {
@@ -63,98 +75,75 @@ std::vector<ModelInfo> ChatSDK::getAvailableModels()
 // 发送消息 - 全量返回
 std::string ChatSDK::sendMessage(const std::string sessionId, const std::string& message)
 {
-    if (!_initialized)
-    {
-        ERR("ChatSDK is not initialized!!!");
-        return "";
-    }
-
-    auto session = _sessionManager.getSession(sessionId);
-    if (!session)
-    {
-        ERR("sessionId {} not found!!!", sessionId);
-        return "";
-    }
-
-    // 构建消息并添加至会话
-    Message userMessage{"", "user", message, std::time(nullptr)};
-    _sessionManager.addMessage(sessionId, userMessage);
-
-    // 构建请求参数
-    auto it = _configs.find(session->model_name);
-    if (it == _configs.end())
-    {
-        ERR("config model {} not found!!!", session->model_name);
-        return "";
-    }
-    std::map<std::string, std::string> requestParams;
-    requestParams["temperature"] = std::to_string(it->second->temperature);
-    requestParams["max_tokens"] = std::to_string(it->second->max_tokens);
-
-    // 发送完整会话历史
-    std::vector<Message> history = _sessionManager.getSessionHistory(sessionId);
-    std::string response = _llmManager.sendMessage(session->model_name, history, requestParams);
-
-    // 添加助手响应并更新会话时间
-    Message assistantMsg{"", "assistant", response, std::time(nullptr)};
-    _sessionManager.addMessage(sessionId, assistantMsg);
-    _sessionManager.updateSessionTimestamp(sessionId);
-    INFO("Message send and response received for session {}, round {}", sessionId, history.size() / 2 + 1);
-    return response;
+    return sendTurn(sessionId, message, nullptr);
 }
 
-// 发送消息 - 流式响应
-void ChatSDK::sendMessageStream(const std::string sessionId, const std::string& message,
-                               std::function<void(const std::string&, bool)> callback)
+bool ChatSDK::sendMessageStream(const std::string sessionId, const std::string& message,
+                                std::function<void(const std::string&, bool)> callback)
 {
-    if (!_initialized)
-    {
-        ERR("ChatSDK is not initialized!!!");
-        return;
-    }
+    if (!callback)
+        return false;
+    return !sendTurn(sessionId, message, callback).empty();
+}
 
-    auto session = _sessionManager.getSession(sessionId);
-    if (!session)
-    {
-        ERR("sessionId {} not found!!!", sessionId);
-        return;
-    }
+// 普通和流式发送共用校验、历史记录和落库逻辑。
+std::string ChatSDK::sendTurn(const std::string& sessionId, const std::string& message,
+                              const std::function<void(const std::string&, bool)>& callback)
+{
+    auto session = getSession(sessionId);
+    if (!_initialized || !session || message.empty())
+        return "";
 
-    // 构建消息并添加至会话
-    Message userMessage{"", "user", message, std::time(nullptr)};
-    _sessionManager.addMessage(sessionId, userMessage);
+    // 一次只允许一个请求修改同一会话，避免两轮上下文交错。
+    std::unique_lock<std::mutex> lock(*session->turnMutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return "";
+    // 加锁后再取一次快照，防止会话刚被删除或上一轮刚完成。
+    auto current = getSession(sessionId);
+    if (!current)
+        return "";
 
-    // 构建请求参数
     auto it = _configs.find(session->model_name);
     if (it == _configs.end())
-    {
-        ERR("config model {} not found!!!", session->model_name);
-        return;
-    }
+        return "";
     std::map<std::string, std::string> requestParams;
     requestParams["temperature"] = std::to_string(it->second->temperature);
     requestParams["max_tokens"] = std::to_string(it->second->max_tokens);
 
-    // 发送完整会话历史
-    std::vector<Message> history = _sessionManager.getSessionHistory(sessionId);
-    std::string response = _llmManager.sendMessageStream(session->model_name, history, requestParams, callback);
+    Message userMessage{"", "user", message, std::time(nullptr)};
+    auto& history = current->messages;
+    history.push_back(userMessage);
+    std::string response;
+    try
+    {
+        if (callback)
+            response = _llmManager.sendMessageStream(session->model_name, history, requestParams, callback);
+        else
+            response = _llmManager.sendMessage(session->model_name, history, requestParams);
+    }
+    catch (const std::exception& error)
+    {
+        ERR("模型请求失败: {}", error.what());
+        return "";
+    }
+    if (response.empty())
+        return "";
 
-    // 添加助手响应并更新会话时间
     Message assistantMsg{"", "assistant", response, std::time(nullptr)};
-    _sessionManager.addMessage(sessionId, assistantMsg);
-    _sessionManager.updateSessionTimestamp(sessionId);
-    INFO("Message send and response received for session {}, round {}", sessionId, history.size() / 2 + 1);
+    if (!_sessionManager.saveTurn(sessionId, userMessage, assistantMsg))
+        return "";
+    return response;
 }
 
 // 注册所有模型
 void ChatSDK::registerAllProvider(const std::vector<std::shared_ptr<Config>>& configs)
 {
-    const std::string deepseekName = "deepseek_chat";
-    if (!_llmManager.isModelAvailable(deepseekName))
+    const std::string senseNovaName = ai_sdk_core::senseNovaModel;
+    if (!_llmManager.isModelAvailable(senseNovaName))
     {
-        auto senseNovaProvider = std::make_unique<core_deepseek::SenseNovaProvider>();
-        _llmManager.registerProvider(deepseekName, std::move(senseNovaProvider));
-        INFO("register {} provider success!!!", deepseekName);
+        auto senseNovaProvider = std::make_unique<core_sensenova::SenseNovaProvider>();
+        _llmManager.registerProvider(senseNovaName, std::move(senseNovaProvider));
+        INFO("register {} provider success!!!", senseNovaName);
     }
 
     // 按配置注册 Ollama 模型
@@ -165,9 +154,8 @@ void ChatSDK::registerAllProvider(const std::vector<std::shared_ptr<Config>>& co
         if (ollamaConfig)
         {
             const std::string& modelName = ollamaConfig->model_name;
-            if (modelNames.find(modelName) == modelNames.end())
+            if (!modelName.empty() && ai_sdk_core::canonicalModel(modelName) != senseNovaName && modelNames.insert(modelName).second)
             {
-                modelNames.insert(modelName);
                 if (!_llmManager.isModelAvailable(modelName))
                 {
                     auto ollamaProvider = std::make_unique<core_ollama::QwenProvide>();
@@ -184,12 +172,14 @@ void ChatSDK::initProviders(const std::vector<std::shared_ptr<Config>>& configs)
 {
     for (const auto& config : configs)
     {
+        if (!config || config->model_name.empty())
+            continue;
         if (auto apiConfig = std::dynamic_pointer_cast<ApiConfig>(config))
         {
             INFO("初始化 API 模型配置 model_name={} temperature={}", apiConfig->model_name, apiConfig->temperature);
-            if (apiConfig->model_name == "deepseek_chat")
+            if (ai_sdk_core::canonicalModel(apiConfig->model_name) == ai_sdk_core::senseNovaModel)
             {
-                apiProviderInit(apiConfig->model_name, apiConfig);
+                apiProviderInit(ai_sdk_core::senseNovaModel, apiConfig);
             }
             else
             {
@@ -217,7 +207,7 @@ bool ChatSDK::apiProviderInit(const std::string& modelName, const std::shared_pt
         ERR("model name is required for ChatSDK!!!");
         return false;
     }
-    if (!apiConfig || apiConfig->api_key.empty())
+    if (!apiConfig || apiConfig->api_key.empty() || apiConfig->end_point.empty())
     {
         ERR("api key is required for ChatSDK!!!");
         return false;
@@ -225,6 +215,7 @@ bool ChatSDK::apiProviderInit(const std::string& modelName, const std::shared_pt
     if (_llmManager.isModelAvailable(modelName))
     {
         ERR("{} api model has initialized!!!", modelName);
+        return false;
     }
 
     std::map<std::string, std::string> modelParams;
@@ -251,7 +242,7 @@ bool ChatSDK::ollamaProviderInit(const std::string& modelName, const std::shared
         ERR("ollama model name is required for ChatSDK!!!");
         return false;
     }
-    if (!ollamaConfig && ollamaConfig->end_point.empty())
+    if (!ollamaConfig || ollamaConfig->end_point.empty() || ai_sdk_core::canonicalModel(modelName) == ai_sdk_core::senseNovaModel)
     {
         ERR("ollama endpoint is required for ChatSDK!!!");
         return false;

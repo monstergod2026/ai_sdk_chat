@@ -7,8 +7,7 @@
 using namespace core_llm;
 using namespace core_logger;
 using namespace Json;
-//说的是deepseek 其实用的商汤模型
-namespace core_deepseek
+namespace core_sensenova
 {
 class SenseNovaProvider : public LLMProvider
 {
@@ -29,4 +28,7 @@ public:
                                           const std::map<std::string, std::string>& request_param,
                                           std::function<void(const std::string&, bool)> callback);
 };
-} // namespace core_deepseek
+} // namespace core_sensenova
+
+// 兼容早期 SDK 的命名空间。
+namespace core_deepseek = core_sensenova;

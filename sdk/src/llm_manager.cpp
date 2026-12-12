@@ -3,12 +3,13 @@ namespace core_llm_manager
 {
 bool LLMManager::registerProvider(const std::string& name, std::unique_ptr<LLMProvider> provider)
 {
-    if (!provider)
+    if (!provider || name.empty() || _providers.count(name))
     {
-        ERR("模型为空");
+        ERR("模型为空或注册名重复");
         return false;
     }
-    _models[name] = ModelInfo(name);
+    // C++17 的 insert_or_assign 在键不存在时直接插入，存在时赋值，不需要默认构造 ModelInfo。
+    _models.insert_or_assign(name, ModelInfo(name));
 
     return _providers.insert({name, std::move(provider)}).second;
 }
@@ -26,13 +27,13 @@ bool LLMManager::initModel(const std::string& modelName, const std::map<std::str
     if (result)
     {
         INFO("初始化 {} 成功: ", modelName);
-        _models[modelName]._isAvailable = true;
-        _models[modelName]._desc = provider->second->getModelDesc();
+        _models.at(modelName)._isAvailable = true;
+        _models.at(modelName)._desc = provider->second->getModelDesc();
     }
     else
     {
         ERR("初始化 {} 失败: ", modelName);
-        _models[modelName]._isAvailable = false;
+        _models.at(modelName)._isAvailable = false;
     }
     return result;
 }

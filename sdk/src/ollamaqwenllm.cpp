@@ -11,14 +11,19 @@ namespace core_ollama
 bool QwenProvide::initModel(const std::map<std::string, std::string>& model_config)
 {
     auto it = model_config.find("end_point");
-    if (it == model_config.end())
+    if (it == model_config.end() || it->second.empty())
     {
         ERR("没有endpoint加载失败");
+        return false;
     }
     // ollama 不需要 apikey
     _end_point = it->second;
-    _isAvailable = true;
-    return true;
+    if (model_config.count("model_name"))
+        _modelName = model_config.at("model_name");
+    if (model_config.count("model_desc"))
+        _modelDesc = model_config.at("model_desc");
+    _isAvailable = !_modelName.empty();
+    return _isAvailable;
 }
 // 检测模型是否有效​
 bool QwenProvide::isAvailable()
@@ -28,12 +33,12 @@ bool QwenProvide::isAvailable()
 // 获取模型名称​
 std::string QwenProvide::getModelName() const
 {
-    return "qwen3.5:2b-q4_K_M";
+    return _modelName;
 }
 // 获取模型描述信息​
 std::string QwenProvide::getModelDesc() const
 {
-    return "本地部署的模型";
+    return _modelDesc;
 }
 // 发送消息给模型​
 std::string QwenProvide::sendMessage(const std::vector<Message>& messages,
@@ -48,8 +53,9 @@ std::string QwenProvide::sendMessage(const std::vector<Message>& messages,
 
     //设置参数
     Json::Value option;
-    option["temperature"] = 0.9;
-    option["num_predict"] = 8 * 1024; //输出大小 8k
+    // Ollama 用 num_predict 表示 SDK 的 max_tokens。
+    option["temperature"] = request_param.count("temperature") ? std::stod(request_param.at("temperature")) : 0.9;
+    option["num_predict"] = request_param.count("max_tokens") ? std::stoi(request_param.at("max_tokens")) : 8192;
 
     Json::Value json;
     json["model"] = getModelName();
@@ -68,7 +74,6 @@ std::string QwenProvide::sendMessage(const std::vector<Message>& messages,
     //序列化
     Json::StreamWriterBuilder write;
     string body = Json::writeString(write, json);
-    INFO("序列化文件{}", body);
 
     //发送请求
     httplib::Client cli(_end_point);
@@ -116,8 +121,9 @@ std::string QwenProvide::sendMessageStream(const std::vector<Message>& messages,
 
     //设置参数
     Json::Value option;
-    option["temperature"] = 0.9;
-    option["num_predict"] = 8 * 1024; //输出大小 8k
+    // Ollama 用 num_predict 表示 SDK 的 max_tokens。
+    option["temperature"] = request_param.count("temperature") ? std::stod(request_param.at("temperature")) : 0.9;
+    option["num_predict"] = request_param.count("max_tokens") ? std::stoi(request_param.at("max_tokens")) : 8192;
 
     Json::Value json;
     json["model"] = getModelName();
@@ -136,12 +142,11 @@ std::string QwenProvide::sendMessageStream(const std::vector<Message>& messages,
     //序列化
     Json::StreamWriterBuilder write;
     string body = Json::writeString(write, json);
-    INFO("序列化文件{}", body);
 
     //构建客户端
     httplib::Client cli(_end_point);
     cli.set_read_timeout(300, 0); // 流式响应需要更长的时间，设置超时时间为300秒
-    cli.set_read_timeout(60, 0);  // 设置超时时间为60秒
+    cli.set_connection_timeout(60, 0);
     //构建请求
     httplib::Request req;
     req.method = "POST";
@@ -153,7 +158,6 @@ std::string QwenProvide::sendMessageStream(const std::vector<Message>& messages,
     string buffer;             // 接受流式响应的数据块
     bool gotError = false;     // 标记响应是否成功
     std::string errorMsg;      // 错误描述符
-    int statue;                // 响应状态码
     bool streamFinish = false; // 标记流式响应是否完成
     std::string fullResponse;  // 累积完整的响应
 
@@ -164,85 +168,55 @@ std::string QwenProvide::sendMessageStream(const std::vector<Message>& messages,
         {
             gotError = true;
             errorMsg = "HTTP status code: " + std::to_string(res.status);
+            ERR("{}", errorMsg);
             return false; // 终止请求
         }
         return true; // 继续接收后续数据
     };
-    req.content_receiver = [&](const char* data, size_t len, uint64_t offset, uint64_t total)
+    // 一次网络读取可能只有半行，也可能包含多行 JSON。
+    auto parseLine = [&](const std::string& line)
     {
-        //判断响应头
-        if (gotError)
-        {
-            ERR(errorMsg);
+        if (line.empty() || line == "\r")
+            return true;
+        Json::Value answer;
+        Json::CharReaderBuilder reader;
+        std::string errors;
+        std::istringstream input(line);
+        if (!Json::parseFromStream(reader, input, &answer, &errors) ||
+            !answer.isObject() || answer.isMember("error") || !answer["done"].isBool())
             return false;
-        }
-        //读取文件
-        buffer.append(data, len);
-        INFO("QwenProvide sendMessageStream buffer: {}", buffer);
-
-        //处理流式输入块
-        size_t pos = 0;
-        while ((pos = buffer.find("\n")) != std::string::npos)
+        if (answer["message"]["content"].isString())
         {
-            // 截取当前找到的数据块
-            string tmp = buffer.substr(0, pos);
+            auto content = answer["message"]["content"].asString();
+            fullResponse += content;
+            if (!content.empty())
+                callback(content, false);
+        }
+        streamFinish = answer["done"].asBool();
+        return true;
+    };
+    req.content_receiver = [&](const char* data, size_t len, uint64_t, uint64_t)
+    {
+        buffer.append(data, len);
+        size_t pos;
+        while (!streamFinish && (pos = buffer.find('\n')) != std::string::npos)
+        {
+            if (!parseLine(buffer.substr(0, pos)))
+                return false;
             buffer.erase(0, pos + 1);
-
-            // 解析该块响应数据的中模型返回的有效数据
-            // 处理空行和注释，注意：以:开头的行是注释行，需要忽略
-            if (tmp.empty() || tmp[0] == ':')
-            {
-                continue;
-            }
-            //反序列化
-            Json::Value answer;
-            Json::CharReaderBuilder read;
-            string errors;
-            std::istringstream iss(tmp);
-            if (Json::parseFromStream(read, iss, &answer, &errors))
-            {
-                // 模型返回的json格式的数据现在就保存在modelDataJson
-                if (answer.isMember("message") && answer["message"].isMember("content"))
-                {
-                    std::string content = answer["message"]["content"].asString();
-                    // 处理deltaContent，例如追加到fullResponse
-                    fullResponse += content;
-                    // 将本次解析出的模型返回的有效数据转给调用sendMessageStraem函数的用户使用---callback
-                    callback(content, false);
-                }
-                // 判断是否结束
-                if (answer.isMember("done"))
-                {
-                    if (answer["done"].asBool())
-                    {
-                        callback("", true);
-                        streamFinish = true;
-                        return true;
-                    }
-                }
-                else
-                {
-                    ERR("没有done属性");
-                }
-            }
-            else
-            {
-                WARN("QwenProvide sendMessageStream parse modelDataJson error: {}", errors);
-            }
-        };
+        }
         return true;
     };
     //发送
     auto res = cli.send(req);
-    if (!res)
-    {
-        ERR("未收到请求头{}", to_string(res.error()));
-    }
+    if (!res || gotError)
+        return "";
+    // 最后一行可能没有换行符，必须确认收到 done 才能保存。
+    if (!streamFinish && !buffer.empty() && !parseLine(buffer))
+        return "";
     if (!streamFinish)
-    {
-        WARN("stream ended without [DONE] marker");
-        callback("", true);
-    }
+        return "";
+    callback("", true);
     return fullResponse;
 }
 } // namespace core_ollama

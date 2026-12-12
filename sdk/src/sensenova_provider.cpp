@@ -7,20 +7,20 @@
 #include <jsoncpp/json/writer.h>
 #include <sstream>
 #include <string>
-namespace core_deepseek
+namespace core_sensenova
 {
 // 初始化模型​
 bool SenseNovaProvider::initModel(const std::map<std::string, std::string>& model_config)
 {
     auto api_key = model_config.find("api_key");
-    if (api_key == model_config.end())
+    if (api_key == model_config.end() || api_key->second.empty())
     {
         ERR("没有apikey,请重新输入");
         return false;
     }
 
     auto end_point = model_config.find("end_point");
-    if (end_point == model_config.end())
+    if (end_point == model_config.end() || end_point->second.empty())
     {
         ERR("没有endpoint,请重新输入");
         return false;
@@ -39,12 +39,12 @@ bool SenseNovaProvider::isAvailable()
 } // 获取模型名称​
 string SenseNovaProvider::getModelName() const
 {
-    return "deepseek_chat";
+    return ai_sdk_core::senseNovaModel;
 }
 // 获取模型描述信息​
 string SenseNovaProvider::getModelDesc() const
 {
-    return "你好,我是deepseek"; //?感觉需要用户自己填
+    return "商汤 SenseNova 6.8 Flash"; //?感觉需要用户自己填
 }
 // 发送消息给模型​
 string SenseNovaProvider::sendMessage(const std::vector<Message>& messages,
@@ -87,7 +87,7 @@ string SenseNovaProvider::sendMessage(const std::vector<Message>& messages,
 
         arr.append(item);
     }
-    json["model"] = "sensenova-6.8-flash"; // bug1 固定模型了
+    json["model"] = getModelName();
     json["stream"] = false;
     json["temperature"] = temperature;
     json["top_p"] = top_p;
@@ -172,7 +172,7 @@ string SenseNovaProvider::sendMessageStream(const std::vector<Message>& messages
 
         arr.append(item);
     }
-    json["model"] = "sensenova-6.8-flash"; // bug1 固定模型了
+    json["model"] = getModelName();
     json["stream"] = true;
     json["temperature"] = temperature;
     json["top_p"] = top_p;
@@ -184,7 +184,7 @@ string SenseNovaProvider::sendMessageStream(const std::vector<Message>& messages
     //构建客户端
     httplib::Client cli(_end_point);
     cli.set_read_timeout(300, 0); // 流式响应需要更长的时间，设置超时时间为300秒
-    cli.set_read_timeout(60, 0);  // 设置超时时间为60秒
+    cli.set_connection_timeout(60, 0);
     //构建请求
     httplib::Request req;
     req.method = "POST";
@@ -197,7 +197,6 @@ string SenseNovaProvider::sendMessageStream(const std::vector<Message>& messages
     string buffer;             // 接受流式响应的数据块
     bool gotError = false;     // 标记响应是否成功
     std::string errorMsg;      // 错误描述符
-    int statue;                // 响应状态码
     bool streamFinish = false; // 标记流式响应是否完成
     std::string fullResponse;  // 累积完整的响应
 
@@ -208,6 +207,7 @@ string SenseNovaProvider::sendMessageStream(const std::vector<Message>& messages
         {
             gotError = true;
             errorMsg = "HTTP status code: " + std::to_string(res.status);
+            ERR("{}", errorMsg);
             return false; // 终止请求
         }
         return true; // 继续接收后续数据
@@ -223,60 +223,43 @@ string SenseNovaProvider::sendMessageStream(const std::vector<Message>& messages
 
         //将数据添加到buffer
         buffer.append(data, len);
-        INFO("SenseNovaProvider sendMessageStream buffer: {}", buffer);
+        // 日志不输出用户聊天内容。
 
         //处理流式输入块
         size_t pos = 0;
-        while ((pos = buffer.find("\n\n")) != std::string::npos)
+        // 按行处理 SSE，兼容 LF、CRLF 和 data: 后无空格的响应。
+        while ((pos = buffer.find('\n')) != std::string::npos)
         {
-            // 截取当前找到的数据块
-            string tmp = buffer.substr(0, pos);
-            buffer.erase(0, pos + 2);
-
-            // 解析该块响应数据的中模型返回的有效数据
-            // 处理空行和注释，注意：以:开头的行是注释行，需要忽略
-            if (tmp.empty() || tmp[0] == ':')
-            {
+            string line = buffer.substr(0, pos);
+            buffer.erase(0, pos + 1);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.compare(0, 5, "data:") != 0)
                 continue;
-            }
-
-            //获取模型返回的有效数据  "data":
-            if (tmp.compare(0, 6, "data: ") == 0)
+            string modelData = line.substr(5);
+            if (!modelData.empty() && modelData.front() == ' ')
+                modelData.erase(0, 1);
+            if (modelData == "[DONE]")
             {
-                std::string modelData = tmp.substr(6);
-                // 检测是否为结束标记
-                if (modelData == "[DONE]")
+                streamFinish = true;
+                return true;
+            }
+            Json::Value answer;
+            Json::CharReaderBuilder reader;
+            std::string errors;
+            std::istringstream input(modelData);
+            if (!Json::parseFromStream(reader, input, &answer, &errors) || answer.isMember("error"))
+                return false;
+            if (answer["choices"].isArray() && !answer["choices"].empty())
+            {
+                auto content = answer["choices"][0]["delta"]["content"].asString();
+                if (!content.empty())
                 {
-                    callback("", true);
-                    streamFinish = true;
-                    return true;
-                }
-
-                //反序列化
-                Json::Value answer;
-                Json::CharReaderBuilder read;
-                string errors;
-                std::istringstream iss(modelData);
-                if (Json::parseFromStream(read, iss, &answer, &errors))
-                {
-                    // 模型返回的json格式的数据现在就保存在modelDataJson
-                    if (answer.isMember("choices") && answer["choices"].isArray() && !answer["choices"].empty() &&
-                        answer["choices"][0].isMember("delta") && answer["choices"][0]["delta"].isMember("content"))
-                    {
-                        std::string content = answer["choices"][0]["delta"]["content"].asString();
-                        // 处理deltaContent，例如追加到fullResponse
-                        fullResponse += content;
-
-                        // 将本次解析出的模型返回的有效数据转给调用sendMessageStraem函数的用户使用---callback
-                        callback(content, false);
-                    }
-                }
-                else
-                {
-                    WARN("SenseNovaProvider sendMessageStream parse modelDataJson error: {}", errors);
+                    fullResponse += content;
+                    callback(content, false);
                 }
             }
-        };
+        }
         return true;
     };
 
@@ -287,11 +270,10 @@ string SenseNovaProvider::sendMessageStream(const std::vector<Message>& messages
     {
         ERR("没有请求返回 {}", to_string(res.error()));
     }
-    if (!streamFinish)
-    {
-        WARN("stream ended without [DONE] marker");
-        callback("", true);
-    }
+    // 网络中断不能当成成功结束，否则会把半截回答写入数据库。
+    if (!res || !streamFinish)
+        return "";
+    callback("", true);
     return fullResponse;
 }
-} // namespace core_deepseek
+} // namespace core_sensenova

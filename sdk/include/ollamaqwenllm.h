@@ -22,5 +22,9 @@ public:
     virtual std::string sendMessageStream(const std::vector<Message>& messages,
                                           const std::map<std::string, std::string>& request_param,
                                           std::function<void(const std::string&, bool)> callback);
+
+private:
+    std::string _modelName = "qwen3.5:2b-q4_K_M";
+    std::string _modelDesc = "本地部署的模型";
 };
 } // namespace core_ollama

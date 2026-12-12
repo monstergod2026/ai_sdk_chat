@@ -1,19 +1,29 @@
 #pragma once
 
 #include <string>
+#include <memory>
+#include <mutex>
 #include <time.h>
 #include <vector>
 using std::string;
 
 namespace ai_sdk_core
 {
+inline constexpr char senseNovaModel[] = "sensenova-6.8-flash";
+
+// 旧数据库用 deepseek_chat 表示商汤。读取时转换，不改动已有聊天记录。
+inline std::string canonicalModel(const std::string& name)
+{
+    return name == "deepseek_chat" ? senseNovaModel : name;
+}
+
 //消息结构
 struct Message
 {
     string id;        // 消息唯一标识符​
     string role;      // "user" or "assistant"
     string content;   // 消息内容​
-    time_t timestamp; // 消息生成时间​
+    time_t timestamp = time(nullptr); // 消息生成时间​
 };
 // 会话结构​
 struct Session
@@ -23,10 +33,31 @@ struct Session
     std::vector<Message> messages; // 消息列表​
     time_t created_at;             // 消息创建时间​
     time_t updated_at;             // 消息更新时间​
+    // 同一会话的快照共享发送锁，不同会话可以并行请求模型。
+    std::shared_ptr<std::mutex> turnMutex = std::make_shared<std::mutex>();
+
     Session(const std::string& model)
         : model_name(model)
         , created_at(time(nullptr))
-        , updated_at(time(nullptr))
+        , updated_at(created_at)
+    {
+    }
+
+    // 新建会话时，创建时间和更新时间相同。
+    Session(const std::string& sessionId, const std::string& model)
+        : id(sessionId)
+        , model_name(model)
+        , created_at(time(nullptr))
+        , updated_at(created_at)
+    {
+    }
+
+    // 从数据库恢复会话时，保留原来的两个时间。
+    Session(const std::string& sessionId, const std::string& model, time_t created, time_t updated)
+        : id(sessionId)
+        , model_name(model)
+        , created_at(created)
+        , updated_at(updated)
     {
     }
 };

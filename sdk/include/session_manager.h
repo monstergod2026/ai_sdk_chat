@@ -18,13 +18,14 @@ class SessionManager
 {
 public:
     //初始化
-    SessionManager();
+    explicit SessionManager(const std::string& dbName = "chat_sessions.db");
     // 创建新会话. model_name : 模型名称 返回会话id​
     std::string createSession(const std::string& model_name);
     // 获取具体会话，通过会话id获取. session_id : 会话id 返回会话指针​
     std::shared_ptr<Session> getSession(const std::string& session_id);
     // 添加消息到会话. session_id : 会话id, message : 消息 返回是否添加成功​
     bool addMessage(const std::string& session_id, const Message& message);
+    bool saveTurn(const std::string& id, Message user, Message assistant);
     // 获取会话历史，即获取具体某次会话的所有消息. session_id : 会话id 返回消息列表​
     std::vector<Message> getSessionHistory(const std::string& session_id);
     // 获取会话列表 返回会话列表​
@@ -49,8 +50,9 @@ private:
     std::unordered_map<std::string, std::shared_ptr<Session>> _sessions;
     // mutable修饰，因为const成员函数中可能会修改所的状态
     mutable std::mutex _mutex; // 在const成员函数中，可能会修改所的状态，因此需要
-    mutable std::atomic<int64_t> _message_counter; // 记录所有会话中消息总数​
-    static std::atomic<int64_t> _session_counter;  // 记录会话总数​
+    // 序号只用于生成 ID，会话数量直接看 _sessions.size()。
+    int64_t _message_counter = 0;
+    int64_t _session_counter = 0;
     DataManager _data_manager;                     // 数据管理器，用于操作数据库​
 };
 } // namespace core_session_manager

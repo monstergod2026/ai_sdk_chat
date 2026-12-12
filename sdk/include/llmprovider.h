@@ -12,6 +12,9 @@ using std::string;
 class LLMProvider
 {
 public:
+    // unique_ptr 通过基类指针释放不同的模型对象。
+    virtual ~LLMProvider() = default;
+
     // 初始化模型​
     virtual bool initModel(const std::map<std::string, std::string>& model_config) = 0;
     // 检测模型是否有效​

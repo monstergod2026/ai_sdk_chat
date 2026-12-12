@@ -1,6 +1,7 @@
 #include "../include/data_manager.h"
 #include "../include/util/logger.h"
 #include <sqlite3.h>
+#include <stdexcept>
 // sqlite3整体使用 简单介绍 两种方式
 //  假设 一条语句 string sql = "INSERT INTO sessions (id, model_name, created_at, updated_at) VALUES (?, ?, ?, ?);";
 // 第一种 使用sqlite_exec 执行sql语句 适合简单的sql语句
@@ -43,18 +44,14 @@ DataManager::DataManager(const std::string& db_name)
     : _db_name(db_name)
 {
     int rc = sqlite3_open(_db_name.c_str(), &_db);
-    if (rc)
+    if (rc != SQLITE_OK || !initDatabase())
     {
-        ERR("Can't open database: {}", sqlite3_errmsg(_db));
-        _db = nullptr;
-    }
-    INFO("Opened database successfully: {}", _db_name);
-    if (!initDatabase())
-    {
+        std::string error = sqlite3_errmsg(_db);
         sqlite3_close(_db);
         _db = nullptr;
-        ERR("Failed to initialize database.");
+        throw std::runtime_error("数据库初始化失败: " + error);
     }
+    INFO("Opened database successfully: {}", _db_name);
 }
 DataManager::~DataManager()
 {
@@ -109,10 +106,11 @@ std::shared_ptr<Session> DataManager::getSession(const std::string& sessionId) c
     std::shared_ptr<Session> session = nullptr;
     if (sqlite3_step(stmt) == SQLITE_ROW)
     {
-        session = std::make_shared<Session>(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)));
-        session->id = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-        session->created_at = static_cast<time_t>(sqlite3_column_int64(stmt, 2));
-        session->updated_at = static_cast<time_t>(sqlite3_column_int64(stmt, 3));
+        session = std::make_shared<Session>(
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)),
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)),
+            static_cast<time_t>(sqlite3_column_int64(stmt, 2)),
+            static_cast<time_t>(sqlite3_column_int64(stmt, 3)));
     }
     if (sqlite3_finalize(stmt) != SQLITE_OK)
     {
@@ -125,6 +123,11 @@ std::shared_ptr<Session> DataManager::getSession(const std::string& sessionId) c
 bool DataManager::updateSessionTimestamp(const std::string& sessionId, time_t timestamp)
 {
     std::lock_guard<std::mutex> lock(_mutex);
+    return updateTimestampUnlocked(sessionId, timestamp);
+}
+
+bool DataManager::updateTimestampUnlocked(const std::string& sessionId, time_t timestamp)
+{
     std::string sql = "UPDATE sessions SET updated_at = ? WHERE id = ?;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
@@ -210,9 +213,11 @@ std::vector<std::shared_ptr<Session>> DataManager::getAllSessions() const
     }
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
-        auto session = std::make_shared<Session>(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)),
-                                                 reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)),
-                                                 sqlite3_column_int(stmt, 2), sqlite3_column_int(stmt, 3));
+        auto session = std::make_shared<Session>(
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)),
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)),
+            static_cast<time_t>(sqlite3_column_int64(stmt, 2)),
+            static_cast<time_t>(sqlite3_column_int64(stmt, 3)));
         sessions.push_back(session);
     }
     if (sqlite3_finalize(stmt) != SQLITE_OK)
@@ -262,6 +267,24 @@ size_t DataManager::getSessionCount() const
 bool DataManager::insertMessage(const std::string& sessionId, const Message& message)
 {
     std::lock_guard<std::mutex> lock(_mutex);
+    return insertMessageUnlocked(sessionId, message);
+}
+
+bool DataManager::insertTurn(const std::string& id, const Message& user, const Message& assistant)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    // 两条消息和更新时间一起提交，任何一步失败都回滚。
+    if (!executeSQL("BEGIN IMMEDIATE;"))
+        return false;
+    if (insertMessageUnlocked(id, user) && insertMessageUnlocked(id, assistant) &&
+        updateTimestampUnlocked(id, assistant.timestamp) && executeSQL("COMMIT;"))
+        return true;
+    executeSQL("ROLLBACK;");
+    return false;
+}
+
+bool DataManager::insertMessageUnlocked(const std::string& sessionId, const Message& message)
+{
     std::string sql = "INSERT INTO messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?);";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
@@ -274,7 +297,7 @@ bool DataManager::insertMessage(const std::string& sessionId, const Message& mes
     sqlite3_bind_text(stmt, 3, message.role.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 4, message.content.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(stmt, 5, static_cast<int64_t>(message.timestamp));
-    if (sqlite3_step(stmt) != SQLITE_OK)
+    if (sqlite3_step(stmt) != SQLITE_DONE)
     {
         ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
         sqlite3_finalize(stmt);
@@ -291,7 +314,7 @@ bool DataManager::insertMessage(const std::string& sessionId, const Message& mes
 std::vector<Message> DataManager::getMessagesBySessionId(const std::string& sessionId) const
 {
     std::lock_guard<std::mutex> lock(_mutex);
-    std::string sql = "SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC;";
+    std::string sql = "SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC, rowid ASC;";
     std::vector<Message> messages;
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
@@ -328,7 +351,7 @@ bool DataManager::deleteMessagesBySessionId(const std::string& sessionId)
         return false;
     }
     sqlite3_bind_text(stmt, 1, sessionId.c_str(), -1, SQLITE_TRANSIENT);
-    if (sqlite3_step(stmt) != SQLITE_OK)
+    if (sqlite3_step(stmt) != SQLITE_DONE)
     {
         ERR("Failed to execute statement: {}", sqlite3_errmsg(_db));
         sqlite3_finalize(stmt);
@@ -346,6 +369,9 @@ bool DataManager::deleteMessagesBySessionId(const std::string& sessionId)
 bool DataManager::initDatabase()
 {
     // sessions表 ID 模型名字 创建时间 更新时间​
+    // SQLite 必须针对每个连接启用外键，删除会话才会级联删除消息。
+    if (!executeSQL("PRAGMA foreign_keys = ON;"))
+        return false;
     const std::string createSessionTable = "CREATE TABLE IF NOT EXISTS sessions ("
                                            "id TEXT PRIMARY KEY, "
                                            "model_name TEXT NOT NULL, "
@@ -367,7 +393,7 @@ bool DataManager::initDatabase()
         "role TEXT NOT NULL, "
         "content TEXT NOT NULL, "
         "timestamp INTEGER NOT NULL, "
-        "FOREIGN KEY(session_id) REFERENCES sessions(id)) ON DELETE CASCADE; "; //加上级联删除
+        "FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE); "; //加上级联删除
     if (!executeSQL(createMessageTable))
     {
         ERR("Failed to create messages table.");
