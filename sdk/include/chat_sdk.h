@@ -28,6 +28,8 @@ public:
     std::shared_ptr<ai_sdk_core::Session> getSession(const std::string& sessionId);
     // 获取所有会话列表
     std::vector<std::string> getSessionList();
+    std::vector<ai_sdk_core::SessionSummary> getSessionSummaries() const;
+    bool hasSession(const std::string& id) const { return _sessionManager.hasSession(id); }
     // 删除会话
     bool deleteSession(const std::string& sessionId);
     // 获取可用模型列表

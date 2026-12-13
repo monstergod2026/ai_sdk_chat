@@ -2,6 +2,9 @@
 #include "../sdk/include/sensenova_provider.h"
 #include "../sdk/include/ollamaqwenllm.h"
 #include <cstdlib>
+#include <cstdio>
+#include <unistd.h>
+#include <future>
 #include <gtest/gtest.h>
 #include <iostream>
 #include <memory>
@@ -168,6 +171,58 @@ TEST(Offline, SessionHistory)
     EXPECT_EQ(manager.getSessionCount(), 1u);
 }
 
+TEST(Offline, LazySessionCache)
+{
+    char path[] = "/tmp/ai-chat-cache-XXXXXX";
+    int fd = mkstemp(path);
+    ASSERT_GE(fd, 0);
+    close(fd);
+    std::unique_ptr<char, int (*)(const char*)> cleanup(path, std::remove);
+    core_data_manager::DataManager db(path);
+    ASSERT_TRUE(db.insertSession({"a", "qwen", 1, 1}));
+    ASSERT_TRUE(db.insertSession({"b", "qwen", 1, 1}));
+    ASSERT_TRUE(db.insertMessage("a", {"m1", "assistant", "hello", 2}));
+    ASSERT_TRUE(db.insertMessage("a", {"m2", "user", "first", 2}));
+
+    core_session_manager::SessionManager manager(path);
+    EXPECT_EQ(manager.getSessionCount(), 2u);
+    EXPECT_TRUE(manager.hasSession("a"));
+    EXPECT_EQ(manager.getSessionList(), (std::vector<std::string>{"a", "b"}));
+    auto summaries = manager.getSessionSummaries();
+    ASSERT_EQ(summaries.size(), 2u);
+    EXPECT_EQ(summaries[0].first_user_message, "first");
+    EXPECT_EQ(summaries[0].message_count, 2u);
+    EXPECT_EQ(summaries[0].updated_at, 2);
+    EXPECT_TRUE(summaries[1].first_user_message.empty());
+    EXPECT_TRUE(manager.deleteSession("b"));
+    EXPECT_FALSE(manager.deleteSession("b"));
+
+    // 通过另一个连接写入，检查启动和查询列表时是否提前缓存了历史。
+    ASSERT_TRUE(db.insertMessage("a", {"m3", "user", "before", 3}));
+    auto other = std::async(std::launch::async, [&] { return manager.getSession("a"); });
+    auto session = manager.getSession("a");
+    auto concurrent = other.get();
+    ASSERT_TRUE(session && concurrent);
+    EXPECT_EQ(session->turnMutex, concurrent->turnMutex);
+    ASSERT_EQ(session->messages.size(), 3u);
+    {
+        std::lock_guard<std::mutex> busy(*session->turnMutex);
+        auto deletion = std::async(std::launch::async, [&] { return manager.deleteSession("a"); });
+        EXPECT_FALSE(deletion.get());
+    }
+
+    // 首次访问后命中缓存，重新创建管理器才会读到外部追加的消息。
+    ASSERT_TRUE(db.insertMessage("a", {"m4", "assistant", "after", 4}));
+    EXPECT_EQ(manager.getSessionHistory("a").size(), 3u);
+    core_session_manager::SessionManager restarted(path);
+    ASSERT_TRUE(restarted.saveTurn("a", {"", "user", "next", 5}, {"", "assistant", "ok", 5}));
+    EXPECT_EQ(restarted.getSessionHistory("a").size(), 6u);
+    EXPECT_EQ(db.getMessagesBySessionId("a").size(), 6u);
+    restarted.clearAllSessions();
+    EXPECT_FALSE(restarted.getSession("a"));
+    EXPECT_EQ(restarted.getSessionCount(), 0u);
+}
+
 TEST(Offline, TransactionAndCascade)
 {
     core_data_manager::DataManager db(":memory:");
@@ -192,8 +247,7 @@ TEST(Offline, SenseNovaName)
 {
     core_sensenova::SenseNovaProvider provider;
     EXPECT_EQ(provider.getModelName(), "sensenova-6.8-flash");
-    EXPECT_EQ(ai_sdk_core::canonicalModel("deepseek_chat"), provider.getModelName());
-    EXPECT_EQ(ai_sdk_core::canonicalModel("qwen"), "qwen");
+    EXPECT_EQ(provider.getModelName(), ai_sdk_core::senseNovaModel);
 }
 
 TEST(Offline, ProviderRegistration)

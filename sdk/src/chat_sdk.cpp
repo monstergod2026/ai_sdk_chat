@@ -20,9 +20,8 @@ bool ChatSDK::initModels(const std::vector<std::shared_ptr<Config>>& configs)
 }
 
 // 创建会话
-std::string ChatSDK::createSession(const std::string& name)
+std::string ChatSDK::createSession(const std::string& modelName)
 {
-    const auto modelName = ai_sdk_core::canonicalModel(name);
     if (!_initialized)
     {
         ERR("ChatSDK is not initialized!!!");
@@ -49,15 +48,14 @@ std::vector<std::string> ChatSDK::getSessionList()
     return _sessionManager.getSessionList();
 }
 
+std::vector<ai_sdk_core::SessionSummary> ChatSDK::getSessionSummaries() const
+{
+    return _sessionManager.getSessionSummaries();
+}
+
 // 删除会话
 bool ChatSDK::deleteSession(const std::string& sessionId)
 {
-    auto session = getSession(sessionId);
-    if (!session)
-        return false;
-    std::unique_lock<std::mutex> lock(*session->turnMutex, std::try_to_lock);
-    if (!lock.owns_lock())
-        return false;
     bool result = _sessionManager.deleteSession(sessionId);
     if (result)
     {
@@ -154,7 +152,7 @@ void ChatSDK::registerAllProvider(const std::vector<std::shared_ptr<Config>>& co
         if (ollamaConfig)
         {
             const std::string& modelName = ollamaConfig->model_name;
-            if (!modelName.empty() && ai_sdk_core::canonicalModel(modelName) != senseNovaName && modelNames.insert(modelName).second)
+            if (!modelName.empty() && modelName != senseNovaName && modelNames.insert(modelName).second)
             {
                 if (!_llmManager.isModelAvailable(modelName))
                 {
@@ -177,7 +175,7 @@ void ChatSDK::initProviders(const std::vector<std::shared_ptr<Config>>& configs)
         if (auto apiConfig = std::dynamic_pointer_cast<ApiConfig>(config))
         {
             INFO("初始化 API 模型配置 model_name={} temperature={}", apiConfig->model_name, apiConfig->temperature);
-            if (ai_sdk_core::canonicalModel(apiConfig->model_name) == ai_sdk_core::senseNovaModel)
+            if (apiConfig->model_name == ai_sdk_core::senseNovaModel)
             {
                 apiProviderInit(ai_sdk_core::senseNovaModel, apiConfig);
             }
@@ -242,7 +240,7 @@ bool ChatSDK::ollamaProviderInit(const std::string& modelName, const std::shared
         ERR("ollama model name is required for ChatSDK!!!");
         return false;
     }
-    if (!ollamaConfig || ollamaConfig->end_point.empty() || ai_sdk_core::canonicalModel(modelName) == ai_sdk_core::senseNovaModel)
+    if (!ollamaConfig || ollamaConfig->end_point.empty() || modelName == ai_sdk_core::senseNovaModel)
     {
         ERR("ollama endpoint is required for ChatSDK!!!");
         return false;

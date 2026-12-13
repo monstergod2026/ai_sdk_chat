@@ -11,12 +11,6 @@ namespace ai_sdk_core
 {
 inline constexpr char senseNovaModel[] = "sensenova-6.8-flash";
 
-// 旧数据库用 deepseek_chat 表示商汤。读取时转换，不改动已有聊天记录。
-inline std::string canonicalModel(const std::string& name)
-{
-    return name == "deepseek_chat" ? senseNovaModel : name;
-}
-
 //消息结构
 struct Message
 {
@@ -25,6 +19,17 @@ struct Message
     string content;   // 消息内容​
     time_t timestamp = time(nullptr); // 消息生成时间​
 };
+// 侧边栏只需要摘要，查询时不构造完整会话。
+struct SessionSummary
+{
+    string id;
+    string model_name;
+    time_t created_at;
+    time_t updated_at;
+    size_t message_count;
+    string first_user_message;
+};
+
 // 会话结构​
 struct Session
 {

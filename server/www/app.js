@@ -3,7 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const compact = window.matchMedia("(max-width:760px)");
 function modelName(id) {
-    if (id === "deepseek_chat" || id === "sensenova-6.8-flash") return "商汤 SenseNova 6.8 Flash";
+    if (id === "sensenova-6.8-flash") return "商汤 SenseNova 6.8 Flash";
     if (id === "qwen3.5:2b-q4_K_M") return "Qwen 3.5 · 2B";
     return id;
 }

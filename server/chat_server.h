@@ -37,15 +37,30 @@ public:
     bool isRunning() const;
 
 private:
+    // 注册 HTTP 路由
     void setHttpRoutes();
-    void handleGetModels(httplib::Response& resp);
-    void handleCreateSession(const httplib::Request& req, httplib::Response& resp);
-    void handleGetSessions(httplib::Response& resp);
-    void handleGetSessionHistory(const httplib::Request& req, httplib::Response& resp);
-    void handleDeleteSession(const httplib::Request& req, httplib::Response& resp);
-    void handleSendMessage(const httplib::Request& req, httplib::Response& resp);
-    void handleSendMessageStream(const httplib::Request& req, httplib::Response& resp);
 
+    // 获取可用模型列表
+    void handleGetModels(httplib::Response& resp);
+
+    // 创建新会话
+    void handleCreateSession(const httplib::Request& req, httplib::Response& resp);
+
+    // 获取所有会话列表
+    void handleGetSessions(httplib::Response& resp);
+
+    // 获取指定会话的历史消息
+    void handleGetSessionHistory(const httplib::Request& req, httplib::Response& resp);
+
+    // 删除指定会话
+    void handleDeleteSession(const httplib::Request& req, httplib::Response& resp);
+
+    // 处理聊天请求（非流式响应）
+    void handleSendMessage(const httplib::Request& req, httplib::Response& resp);
+
+    // 处理聊天请求（流式响应）
+    void handleSendMessageStream(const httplib::Request& req, httplib::Response& resp);
+    
     ServerConfig _config;
     std::unique_ptr<core_chat_sdk::ChatSDK> _chatSDK;
     std::unique_ptr<httplib::Server> _httpServer;

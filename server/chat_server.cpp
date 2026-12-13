@@ -40,8 +40,8 @@ bool readJsonRequest(const httplib::Request& req, httplib::Response& resp, Json:
     return false;
 }
 
-bool readMessageRequest(const httplib::Request& req, httplib::Response& resp,
-                        std::string& sessionId, std::string& message)
+bool readMessageRequest(const httplib::Request& req, httplib::Response& resp, std::string& sessionId,
+                        std::string& message)
 {
     Json::Value body;
     if (!readJsonRequest(req, resp, body))
@@ -125,13 +125,14 @@ bool ChatServer::start()
         return false;
     }
 
-    _httpThread = std::thread([this]()
-    {
-        if (!_httpServer->listen_after_bind())
+    _httpThread = std::thread(
+        [this]()
         {
-            ERR("HTTP 服务器监听失败");
-        }
-    });
+            if (!_httpServer->listen_after_bind())
+            {
+                ERR("HTTP 服务器监听失败");
+            }
+        });
     _httpServer->wait_until_ready();
     if (!isRunning())
     {
@@ -158,34 +159,20 @@ bool ChatServer::isRunning() const
 
 void ChatServer::setHttpRoutes()
 {
-    _httpServer->Get("/api/models", [this](const httplib::Request&, httplib::Response& resp)
-    {
-        handleGetModels(resp);
-    });
-    _httpServer->Post("/api/session", [this](const httplib::Request& req, httplib::Response& resp)
-    {
-        handleCreateSession(req, resp);
-    });
-    _httpServer->Get("/api/sessions", [this](const httplib::Request&, httplib::Response& resp)
-    {
-        handleGetSessions(resp);
-    });
+    _httpServer->Get("/api/models",
+                     [this](const httplib::Request&, httplib::Response& resp) { handleGetModels(resp); });
+    _httpServer->Post("/api/session",
+                      [this](const httplib::Request& req, httplib::Response& resp) { handleCreateSession(req, resp); });
+    _httpServer->Get("/api/sessions",
+                     [this](const httplib::Request&, httplib::Response& resp) { handleGetSessions(resp); });
     _httpServer->Get("/api/session/([^/]+)/history", [this](const httplib::Request& req, httplib::Response& resp)
-    {
-        handleGetSessionHistory(req, resp);
-    });
+                     { handleGetSessionHistory(req, resp); });
     _httpServer->Delete("/api/session/([^/]+)", [this](const httplib::Request& req, httplib::Response& resp)
-    {
-        handleDeleteSession(req, resp);
-    });
-    _httpServer->Post("/api/message", [this](const httplib::Request& req, httplib::Response& resp)
-    {
-        handleSendMessage(req, resp);
-    });
+                        { handleDeleteSession(req, resp); });
+    _httpServer->Post("/api/message",
+                      [this](const httplib::Request& req, httplib::Response& resp) { handleSendMessage(req, resp); });
     _httpServer->Post("/api/message/async", [this](const httplib::Request& req, httplib::Response& resp)
-    {
-        handleSendMessageStream(req, resp);
-    });
+                      { handleSendMessageStream(req, resp); });
 }
 
 void ChatServer::handleGetModels(httplib::Response& resp)
@@ -216,12 +203,11 @@ void ChatServer::handleCreateSession(const httplib::Request& req, httplib::Respo
         return;
     }
 
-    const std::string modelName = ai_sdk_core::canonicalModel(body.get("model", _config.ollama_model_name).asString());
+    const std::string modelName = body.get("model", _config.ollama_model_name).asString();
+
     const auto models = _chatSDK->getAvailableModels();
-    const auto model = std::find_if(models.begin(), models.end(), [&](const ai_sdk_core::ModelInfo& item)
-    {
-        return item._name == modelName;
-    });
+    const auto model = std::find_if(models.begin(), models.end(),
+                                    [&](const ai_sdk_core::ModelInfo& item) { return item._name == modelName; });
     if (model == models.end())
     {
         writeJsonResponse(resp, 400, "所选模型不可用");
@@ -244,27 +230,15 @@ void ChatServer::handleCreateSession(const httplib::Request& req, httplib::Respo
 void ChatServer::handleGetSessions(httplib::Response& resp)
 {
     Json::Value data(Json::arrayValue);
-    for (const auto& sessionId : _chatSDK->getSessionList())
+    for (const auto& session : _chatSDK->getSessionSummaries())
     {
-        auto session = _chatSDK->getSession(sessionId);
-        if (!session)
-        {
-            continue;
-        }
-
         Json::Value item;
-        item["id"] = session->id;
-        item["model"] = session->model_name;
-        item["created_at"] = static_cast<Json::Int64>(session->created_at);
-        item["updated_at"] = static_cast<Json::Int64>(session->updated_at);
-        item["message_count"] = static_cast<Json::UInt64>(session->messages.size());
-
-        const auto firstUserMessage = std::find_if(session->messages.begin(), session->messages.end(),
-                                                   [](const ai_sdk_core::Message& message)
-        {
-            return message.role == "user";
-        });
-        item["first_user_message"] = firstUserMessage == session->messages.end() ? "" : firstUserMessage->content;
+        item["id"] = session.id;
+        item["model"] = session.model_name;
+        item["created_at"] = static_cast<Json::Int64>(session.created_at);
+        item["updated_at"] = static_cast<Json::Int64>(session.updated_at);
+        item["message_count"] = static_cast<Json::UInt64>(session.message_count);
+        item["first_user_message"] = session.first_user_message;
         data.append(item);
     }
     writeJsonResponse(resp, 200, "已获取会话列表", data);
@@ -301,7 +275,7 @@ void ChatServer::handleDeleteSession(const httplib::Request& req, httplib::Respo
         writeJsonResponse(resp, 409, "回复中，请稍后删除");
         return;
     }
-    if (!_chatSDK->getSession(sessionId))
+    if (!_chatSDK->hasSession(sessionId))
     {
         writeJsonResponse(resp, 404, "会话不存在");
         return;
@@ -323,7 +297,7 @@ void ChatServer::handleSendMessage(const httplib::Request& req, httplib::Respons
         return;
     }
 
-    if (!_chatSDK->getSession(sessionId))
+    if (!_chatSDK->hasSession(sessionId))
     {
         writeJsonResponse(resp, 404, "会话不存在");
         return;
@@ -351,7 +325,7 @@ void ChatServer::handleSendMessageStream(const httplib::Request& req, httplib::R
     }
     // 只锁住检查和注册阶段，实际生成时不持有这把锁。
     std::lock_guard<std::mutex> lock(_streamMutex);
-    if (!_chatSDK->getSession(sessionId))
+    if (!_chatSDK->hasSession(sessionId))
     {
         writeJsonResponse(resp, 404, "会话不存在");
         return;
@@ -362,56 +336,60 @@ void ChatServer::handleSendMessageStream(const httplib::Request& req, httplib::R
         return;
     }
     resp.set_header("Cache-Control", "no-cache");
-    resp.set_chunked_content_provider("text/event-stream; charset=utf-8",
-                                      [this, sessionId, message](size_t, httplib::DataSink& sink)
-    {
-        // JSON 字符串保留模型文本里的换行，SSE 仍然用空行分隔事件。
-        auto writeData = [&](const std::string& data)
+    resp.set_chunked_content_provider(
+        "text/event-stream; charset=utf-8",
+        [this, sessionId, message](size_t, httplib::DataSink& sink)
         {
-            const std::string event = "data: " + data + "\n\n";
-            return sink.write(event.data(), event.size());
-        };
-        if (!writeData("\"\""))
-        {
-            return false;
-        }
-
-        bool connected = true;
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "";
-        writer["emitUTF8"] = true;
-        // SDK 按会话加锁，等待模型时不阻塞其他会话。
-        bool success = _chatSDK->sendMessageStream(sessionId, message, [&](const std::string& chunk, bool)
-        {
-            if (chunk.empty())
-                return;
-            connected = writeData(Json::writeString(writer, Json::Value(chunk)));
-            if (!connected)
-                throw std::runtime_error("浏览器已断开");
-        });
-        if (!connected)
-        {
-            return false;
-        }
-        if (!success)
-        {
-            const std::string error = "event: error\ndata: 发送失败，请检查会话是否忙碌、模型连接及数据库\n\n";
-            if (!sink.write(error.data(), error.size()))
+            // JSON 字符串保留模型文本里的换行，SSE 仍然用空行分隔事件。
+            auto writeData = [&](const std::string& data)
+            {
+                const std::string event = "data: " + data + "\n\n";
+                return sink.write(event.data(), event.size());
+            };
+            if (!writeData("\"\""))
             {
                 return false;
             }
-        }
-        if (!writeData("[DONE]"))
+
+            bool connected = true;
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            writer["emitUTF8"] = true;
+            // SDK 按会话加锁，等待模型时不阻塞其他会话。
+            bool success = _chatSDK->sendMessageStream(sessionId, message,
+                                                       [&](const std::string& chunk, bool)
+                                                       {
+                                                           if (chunk.empty())
+                                                               return;
+                                                           connected =
+                                                               writeData(Json::writeString(writer, Json::Value(chunk)));
+                                                           if (!connected)
+                                                               throw std::runtime_error("浏览器已断开");
+                                                       });
+            if (!connected)
+            {
+                return false;
+            }
+            if (!success)
+            {
+                const std::string error = "event: error\ndata: 发送失败，请检查会话是否忙碌、模型连接及数据库\n\n";
+                if (!sink.write(error.data(), error.size()))
+                {
+                    return false;
+                }
+            }
+            if (!writeData("[DONE]"))
+            {
+                return false;
+            }
+            sink.done();
+            return true;
+        },
+        [this, sessionId](bool)
         {
-            return false;
-        }
-        sink.done();
-        return true;
-    }, [this, sessionId](bool)
-    {
-        // httplib 在响应结束或连接中断时都会释放资源。
-        std::lock_guard<std::mutex> lock(_streamMutex);
-        _streaming.erase(sessionId);
-    });
+            // httplib 在响应结束或连接中断时都会释放资源。
+            std::lock_guard<std::mutex> lock(_streamMutex);
+            _streaming.erase(sessionId);
+        });
 }
 } // namespace core_chat_server

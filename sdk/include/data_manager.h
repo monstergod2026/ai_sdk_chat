@@ -25,6 +25,7 @@ public:
     bool deleteSession(const std::string& sessionId);
     // 获取所有会话id​
     std::vector<std::string> getAllSessionIds() const;
+    std::vector<ai_sdk_core::SessionSummary> getSessionSummaries() const;
     // 获取所有会话信息​
     std::vector<std::shared_ptr<Session>> getAllSessions() const;
     // 删除所有会话​
@@ -36,6 +37,8 @@ public:
     bool insertTurn(const std::string& id, const Message& user, const Message& assistant);
     // 获取指定会话的历史消息​
     std::vector<Message> getMessagesBySessionId(const std::string& sessionId) const;
+    // 区分查询失败和真正的空历史，避免缓存不完整的数据。
+    bool loadMessages(const std::string& id, std::vector<Message>& messages) const;
     // 删除指定会话的历史消息​
     bool deleteMessagesBySessionId(const std::string& sessionId);
 

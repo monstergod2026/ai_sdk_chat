@@ -174,14 +174,14 @@ bool DataManager::deleteSession(const std::string& sessionId)
         ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
         return false;
     }
-    return true;
+    return sqlite3_changes(_db) != 0;
 }
 // 获取所有会话id​
 std::vector<std::string> DataManager::getAllSessionIds() const
 {
     std::lock_guard<std::mutex> lock(_mutex);
     std::vector<std::string> sessionIds;
-    std::string sql = "SELECT id FROM sessions;";
+    std::string sql = "SELECT id FROM sessions ORDER BY updated_at DESC, id DESC;";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
     {
@@ -198,6 +198,40 @@ std::vector<std::string> DataManager::getAllSessionIds() const
         return sessionIds;
     }
     return sessionIds;
+}
+std::vector<ai_sdk_core::SessionSummary> DataManager::getSessionSummaries() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    // 用索引统计条数，正文只取第一条用户消息，与历史接口的排序一致。
+    const char* sql = R"SQL(
+        SELECT s.id, s.model_name, s.created_at, s.updated_at,
+               (SELECT COUNT(*) FROM messages WHERE session_id = s.id),
+               COALESCE((SELECT content FROM messages WHERE session_id = s.id AND role = 'user'
+                         ORDER BY timestamp, rowid LIMIT 1), '')
+        FROM sessions s ORDER BY s.updated_at DESC, s.id DESC
+    )SQL";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        ERR("Failed to prepare summaries: {}", sqlite3_errmsg(_db));
+        return {};
+    }
+    std::vector<ai_sdk_core::SessionSummary> result;
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        result.push_back({reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)),
+                          reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)),
+                          static_cast<time_t>(sqlite3_column_int64(stmt, 2)),
+                          static_cast<time_t>(sqlite3_column_int64(stmt, 3)),
+                          static_cast<size_t>(sqlite3_column_int64(stmt, 4)),
+                          reinterpret_cast<const char*>(sqlite3_column_text(stmt, 5))});
+    }
+    if (sqlite3_finalize(stmt) != SQLITE_OK)
+    {
+        ERR("Failed to read summaries: {}", sqlite3_errmsg(_db));
+        return {};
+    }
+    return result;
 }
 // 获取所有会话信息​
 std::vector<std::shared_ptr<Session>> DataManager::getAllSessions() const
@@ -267,7 +301,14 @@ size_t DataManager::getSessionCount() const
 bool DataManager::insertMessage(const std::string& sessionId, const Message& message)
 {
     std::lock_guard<std::mutex> lock(_mutex);
-    return insertMessageUnlocked(sessionId, message);
+    // 列表直接读库，单条写入也要同步更新排序时间。
+    if (!executeSQL("BEGIN IMMEDIATE;"))
+        return false;
+    if (insertMessageUnlocked(sessionId, message) && updateTimestampUnlocked(sessionId, message.timestamp) &&
+        executeSQL("COMMIT;"))
+        return true;
+    executeSQL("ROLLBACK;");
+    return false;
 }
 
 bool DataManager::insertTurn(const std::string& id, const Message& user, const Message& assistant)
@@ -313,6 +354,14 @@ bool DataManager::insertMessageUnlocked(const std::string& sessionId, const Mess
 // 获取指定会话的历史消息​
 std::vector<Message> DataManager::getMessagesBySessionId(const std::string& sessionId) const
 {
+    std::vector<Message> messages;
+    if (!loadMessages(sessionId, messages))
+        return {};
+    return messages;
+}
+
+bool DataManager::loadMessages(const std::string& sessionId, std::vector<Message>& result) const
+{
     std::lock_guard<std::mutex> lock(_mutex);
     std::string sql = "SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC, rowid ASC;";
     std::vector<Message> messages;
@@ -320,7 +369,7 @@ std::vector<Message> DataManager::getMessagesBySessionId(const std::string& sess
     if (sqlite3_prepare_v2(_db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
     {
         ERR("Failed to prepare statement: {}", sqlite3_errmsg(_db));
-        return messages;
+        return false;
     }
     sqlite3_bind_text(stmt, 1, sessionId.c_str(), -1, SQLITE_TRANSIENT);
     while (sqlite3_step(stmt) == SQLITE_ROW)
@@ -335,9 +384,10 @@ std::vector<Message> DataManager::getMessagesBySessionId(const std::string& sess
     if (sqlite3_finalize(stmt) != SQLITE_OK)
     {
         ERR("Failed to finalize statement: {}", sqlite3_errmsg(_db));
-        return messages;
+        return false;
     }
-    return messages;
+    result = std::move(messages);
+    return true;
 }
 // 删除指定会话的历史消息​
 bool DataManager::deleteMessagesBySessionId(const std::string& sessionId)
@@ -399,6 +449,8 @@ bool DataManager::initDatabase()
         ERR("Failed to create messages table.");
         return false;
     }
+    if (!executeSQL("CREATE INDEX IF NOT EXISTS idx_messages_session_time ON messages(session_id, timestamp);"))
+        return false;
     INFO("Database initialized successfully.");
     return true;
 }

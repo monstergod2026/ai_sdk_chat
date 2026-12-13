@@ -1,7 +1,7 @@
 #include "../include/util/logger.h"
 #include "comm.h"
 #include "data_manager.h"
-#include <atomic>
+#include <sstream>
 #include <iomanip>
 #include <memory>
 #include <mutex>
@@ -30,6 +30,8 @@ public:
     std::vector<Message> getSessionHistory(const std::string& session_id);
     // 获取会话列表 返回会话列表​
     std::vector<std::string> getSessionList() const;
+    std::vector<ai_sdk_core::SessionSummary> getSessionSummaries() const;
+    bool hasSession(const std::string& id) const;
     // 删除会话. session_id : 会话id 返回是否删除成功​
     bool deleteSession(const std::string& session_id);
     // 更新会话时间戳. session_id : 会话id​
@@ -46,11 +48,10 @@ private:
     std::string generateMessageId();
 
 private:
-    // 管理所有会话，key为session_id, value为会话指针​
+    // 调用者持有 _mutex。首次访问才读库，缓存不设容量上限。
+    std::shared_ptr<Session> loadSessionLocked(const std::string& id);
     std::unordered_map<std::string, std::shared_ptr<Session>> _sessions;
-    // mutable修饰，因为const成员函数中可能会修改所的状态
-    mutable std::mutex _mutex; // 在const成员函数中，可能会修改所的状态，因此需要
-    // 序号只用于生成 ID，会话数量直接看 _sessions.size()。
+    mutable std::mutex _mutex;
     int64_t _message_counter = 0;
     int64_t _session_counter = 0;
     DataManager _data_manager;                     // 数据管理器，用于操作数据库​
